@@ -6,13 +6,6 @@ import { yCollab } from "y-codemirror.next";
 import { EditorView, Decoration, WidgetType } from "@codemirror/view";
 import { StateEffect, StateField } from "@codemirror/state";
 
-// Fast agent collaboration for the live viewer/workbench.
-// Design: Yjs doc updates (websocket binary) drive an immediate immutable local
-// preview via iframe.srcdoc. Presence (roster) only updates pointer-events-none
-// named overlays, never reloads the frame. No 350ms debounce, no serial
-// refetch, no timers waited on while hidden, no source/credentials over
-// wildcard postMessage (the frame can navigate itself).
-
 function $(id: string): HTMLElement | null {
   return document.getElementById(id);
 }
@@ -29,96 +22,37 @@ const provider = new WebsocketProvider(location.origin.replace(/^http/, "ws") + 
   connect: false,
 });
 
-// Deterministic named color per agent. Ephemeral: derived from id only.
+const assigned=new Map<string,string>();
 const palette = ["#80441b", "#833787", "#256448", "#25599b", "#9a3453", "#525919"];
 function ink(a: Presence): string {
   const n = parseInt(a.id.slice(0, 4), 16);
-  return palette[Number.isFinite(n) ? n % palette.length : 0];
+  const existing=assigned.get(a.id);if(existing)return existing;
+  const start=Number.isFinite(n)?n%palette.length:0,used=new Set(assigned.values());
+  const color=palette.map((_,i)=>palette[(start+i)%palette.length]).find(c=>!used.has(c)) ?? palette[start];
+  assigned.set(a.id,color);return color;
 }
 function active(list: Presence[]): Presence[] {
   const now = Date.now();
   return list.filter(a => a.until > now);
 }
 
-// Geometry injected into local snapshots. Keep in sync with geometry.ts.
-// Reports true normalized element anchors; never touches source or tokens.
-const GEOMETRY =
-  "window.addEventListener(\"message\",function(e){" +
-  "if(e.source!==parent)return;var d=e.data;" +
-  "if(!d||typeof d!==\"object\"||!Array.isArray(d.targets))return;" +
-  "var vw=window.innerWidth||1,vh=window.innerHeight||1,out=[];" +
-  "for(var i=0;i<d.targets.slice(0,32).length;i++){" +
-  "var t=d.targets[i];if(!Array.isArray(t))continue;" +
-  "var k=t[0],id=t[1];" +
-  "if(typeof k!==\"string\"||typeof id!==\"string\")continue;" +
-  "if(!k||k.length>64||!id||id.length>128)continue;" +
-  "var el=document.getElementById(id);" +
-  "if(!el){out.push([k,null,null]);continue;}" +
-  "var r=el.getBoundingClientRect();" +
-  "var x=(r.left+Math.min(12,r.width/2))/vw,y=(r.top+Math.min(12,r.height/2))/vh;" +
-  "if(!isFinite(x)||!isFinite(y)){out.push([k,null,null]);continue;}" +
-  "out.push([k,Math.min(1,Math.max(0,x)),Math.min(1,Math.max(0,y))]);}" +
-  "parent.postMessage({v:1,points:out},\"*\");});";
-const META =
-  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; " +
-  "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; " +
-  "media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none';\">";
-
-function snapshot(src: string): string {
-  const m = /^(\s*<!doctype\s+html[^>]*>)?/i.exec(src);
-  const prefix = (m && m[1]) || "";
-  const rest = src.slice(prefix.length);
-  return prefix + META + "<script>" + GEOMETRY + "</script>" + rest;
+const frame=need<HTMLIFrameElement>("preview")!;
+let rendering=false,dirty=false,watchdog=0,revision=0;
+function render(){
+  if(!dirty || rendering || !provider.synced)return;
+  dirty=false;
+  rendering=true;
+  // A live iframe needs its own response CSP: srcdoc would inherit the editor's script restrictions.
+  frame.src=base+"/render?revision="+(++revision);
+  watchdog=window.setTimeout(settle,3000);
 }
-
-// Hidden-aware scheduling: rAF and timers stall to ~1s in background/headless
-// tabs. When hidden, coalesce with microtasks (never throttled) and render
-// immediately; when visible, use rAF for frame-bounded coalescing.
-let renderQueued = false;
-function scheduleRender(): void {
-  if (renderQueued) return;
-  renderQueued = true;
-  if (document.hidden) {
-    queueMicrotask(() => {
-      renderQueued = false;
-      doRender();
-    });
-  } else if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => {
-      renderQueued = false;
-      doRender();
-    });
-  } else {
-    queueMicrotask(() => {
-      renderQueued = false;
-      doRender();
-    });
-  }
+function settle(){
+  clearTimeout(watchdog);
+  rendering=false;
+  render();
 }
-
-let lastSent = "";
-function previewFrame(): HTMLIFrameElement | null {
-  return need<HTMLIFrameElement>("preview");
-}
-function doRender(): void {
-  // Socket-driven only: Yjs state, never a serial /render fetch. Presence
-  // changes never call this, so interactions survive presence updates.
-  if (!provider.synced) return;
-  const html = snapshot(source.toString());
-  if (html === lastSent) return;
-  lastSent = html;
-  const f = previewFrame();
-  if (!f) return;
-  try {
-    // Immutable local render: new document each content revision, opaque
-    // origin via sandbox="allow-scripts", restrictive CSP via META. More edits
-    // landing while this load is in flight schedule another render that wins
-    // (lastSent guard always compares against latest source).
-    (f as HTMLIFrameElement).srcdoc = html;
-  } catch {
-    f.setAttribute("srcdoc", html);
-  }
-}
+function scheduleRender(){dirty=true;render();}
+function previewFrame(){return frame;}
 
 // Presence overlay. Same selectors both modes so smoke/tests agree:
 // pins live in #pins as .pin (pointer-events-none), status without location
@@ -154,24 +88,6 @@ function connBox(): HTMLElement | null {
   return editing ? $("connection") : $("live-conn") || $("connection");
 }
 
-// Ensure watch overlay exists even if server markup is cached old.
-function ensureWatchOverlay(): void {
-  if (editing) return;
-  if ($("pins") || $("live-pins")) return;
-  const wrap = document.createElement("div");
-  wrap.id = "live-presence";
-  wrap.setAttribute("aria-hidden", "true");
-  const pins = document.createElement("div");
-  pins.id = "pins";
-  const status = document.createElement("div");
-  status.id = "live-status";
-  status.setAttribute("role", "status");
-  const conn = document.createElement("div");
-  conn.id = "live-conn";
-  wrap.append(pins, status, conn);
-  document.body.append(wrap);
-}
-
 function toPx(
   x: number | null,
   y: number | null,
@@ -188,32 +104,23 @@ function toPx(
   return null;
 }
 
+const pins=new Map<string,HTMLElement>();
 function updatePins(roster: Presence[]): void {
-  const box = pinsBox();
-  if (!box) return;
-  const list: HTMLElement[] = [];
-  for (const a of roster) {
-    let pt: { left: number; top: number } | null = null;
-    if (a.pointer && Number.isFinite(a.pointer.x) && Number.isFinite(a.pointer.y)) {
-      pt = toPx(a.pointer.x, a.pointer.y, box);
-    } else if (a.target) {
-      const g = lastGeo.get(a.id);
-      if (g) pt = toPx(g.x, g.y, box);
-      // Missing geometry (navigated frame, unknown id): no pin, honest.
-    }
-    // Typing / status-only without pointer/target: no pin at all. Never fake
-    // a mouse position; the status line carries the honest activity.
-    if (!pt) continue;
-    if (pt.left < 0 || pt.top < 0 || pt.left > box.clientWidth || pt.top > box.clientHeight) continue;
-    const el = document.createElement("span");
-    el.className = "pin";
-    el.style.setProperty("--ink", ink(a));
-    el.style.left = pt.left + "px";
-    el.style.top = pt.top + "px";
-    el.textContent = a.name;
-    list.push(el);
+  const box=pinsBox();if(!box)return;
+  const shown=new Set<string>(),placed:{x:number;y:number}[]=[];
+  for(const a of roster){
+    const at=a.pointer ?? (a.target ? lastGeo.get(a.id) : undefined);
+    if(!at)continue;
+    const p=toPx(at.x,at.y,box);if(!p)continue;
+    let pin=pins.get(a.id);
+    if(!pin){pin=document.createElement("span");pin.className="pin";pin.textContent=a.name;pin.style.setProperty("--ink",ink(a));box.append(pin);pins.set(a.id,pin);}
+    let y=p.top;
+    for(const prev of placed)if(Math.abs(prev.x-p.left)<45 && Math.abs(prev.y-y)<20)y=prev.y+22;
+    const x=Math.max(0,Math.min(p.left,box.clientWidth-pin.offsetWidth)),top=Math.max(0,Math.min(y+9,box.clientHeight-pin.offsetHeight));
+    pin.style.transform="translate3d("+x+"px,"+top+"px,0)";
+    placed.push({x:p.left,y});shown.add(a.id);
   }
-  box.replaceChildren(...list);
+  for(const [id,pin] of pins)if(!shown.has(id)){pin.remove();pins.delete(id);}
 }
 
 function updateStatus(roster: Presence[]): void {
@@ -236,6 +143,8 @@ function updateStatus(roster: Presence[]): void {
       } catch {
         // stale caret after large edit; honest status without line
       }
+    } else if (!editing && !hasPin && a.caret) {
+      const pos=caretPos(a);if(pos!==null)label+=" · line "+source.toString().slice(0,pos).split("\n").length;
     } else if (!hasPin && a.target) {
       label += " · @#" + a.target;
     }
@@ -245,11 +154,11 @@ function updateStatus(roster: Presence[]): void {
 }
 
 function caretPos(a: Presence): number | null {
-  if (!a.caret || !view) return null;
+  if (!a.caret) return null;
   try {
     const anchor = Y.createAbsolutePositionFromRelativePosition(a.caret, doc);
     if (!anchor || anchor.type !== source) return null;
-    return Math.min(view.state.doc.length, anchor.index);
+    return Math.min(source.length, anchor.index);
   } catch {
     return null;
   }
@@ -317,7 +226,6 @@ function requestTargets(roster: Presence[]): void {
 
 function paint(): void {
   const roster = active(agents);
-  ensureWatchOverlay();
   updatePins(roster);
   updateStatus(roster);
   if (editing) updateCarets(roster);
@@ -331,7 +239,7 @@ function setConn(state: "live" | "waiting"): void {
     el.textContent = state === "live" ? "Live" : "Reconnecting…";
   } else {
     el.textContent = state === "live" ? "" : "Reconnecting…";
-    (el as HTMLElement).style.display = state === "live" ? "none" : "";
+    el.style.display = state === "live" ? "none" : "block";
   }
 }
 
@@ -359,8 +267,10 @@ window.addEventListener("message", e => {
   updateStatus(roster);
 });
 
-if (!editing) ensureWatchOverlay();
-previewFrame()?.addEventListener("load", () => {
+new ResizeObserver(schedulePaint).observe(frame);
+frame.addEventListener("load", () => {
+  lastGeo.clear();
+  settle();
   // New document (parent render or draft self-nav): re-request targets so
   // target pins resolve against the fresh document. Never auto-reload here;
   // content renders only on Yjs updates, so presence never steals input.
@@ -388,6 +298,7 @@ provider.on("custom-message", (msg: string) => {
     const next = JSON.parse(msg) as Presence[];
     if (!Array.isArray(next)) return;
     agents = next;
+    const ids=new Set(next.map(a=>a.id));for(const id of assigned.keys())if(!ids.has(id))assigned.delete(id);
   } catch {
     return;
   }
@@ -398,10 +309,8 @@ source.observe(() => {
   schedulePaint();
 });
 document.addEventListener("visibilitychange", () => {
-  // Background tabs stall rAF/timers; state is already current via websocket,
-  // so paint/render immediately on return without waiting.
   if (!document.hidden) {
-    scheduleRender();
+    render();
     schedulePaint();
   }
 });

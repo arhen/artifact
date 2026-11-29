@@ -32,6 +32,10 @@ Alternatively run `artifact-build "Interactive launch checklist"` to spawn a Str
 
 **Browser routes:** The hosted homepage points to `/public` and `/private`; other installations keep their public index at `/`. On every host, an artifact owns its presentation: live views and published snapshots display the author's source in a full-window sandbox, without library themes or navigation. `/live/<id>` watches the private draft. Open `/live/<id>/workbench` from the drafts list to edit, invite agents or publish. `/published/<id>` resolves to the latest published release. `/published/<id>/v/1` stays pinned. Release visibility is fixed on first publish. Private drafts never become public merely because a version was published.
 
+**Private sharing:** Only the configured GitHub owner can open the private library. To let someone read a single private file or snapshot, choose **Private → Share**, set a duration, an expiry date with its UTC offset, or **Never expires**, then copy the new link. Anyone holding that link can view and download that file without signing in. Revoke it on the same Share page. Revocation and expiry stop future reads, not copies already downloaded.
+
+**Live collaboration:** Watchers see agent names at reported pointers or element targets as edits arrive. The workbench also shows source carets. Agents that only send status have an activity label, not a simulated mouse. Canvas updates follow edits sent by the agent; unsubmitted text or mouse movements are not observable. Publishing saves only the artifact, never collaboration overlays.
+
 ## HTTP integration
 
 The owner can also issue named room tokens manually from the live UI. Use HTTPS with `Authorization: Bearer <room-token>`:
@@ -44,5 +48,7 @@ For trusted automation only, the separate upload credential supports `POST /api/
 ## Development and release
 
 All implementation, tests and build tooling are TypeScript. `npm run check` checks the Worker, browser and Node code in strict mode. The npm tarball ships compiled ESM; CLI users do not need TypeScript. `npm run dev` starts the local host. Tests use isolated workerd, real WebSockets, simulated SQLite/R2 and test-only GitHub responses. `npm test` builds and tests; `npm run bench` also measures simultaneous agent writes. No production credentials are needed. See [release checks](SECURITY.md). The root package is private to prevent accidentally publishing the host tree. Only `cli/` is an installable npm package.
+
+Optional two-agent browser check: build the Worker, then run `ARTIFACT_TEST_CDP=http://127.0.0.1:9222 node --experimental-strip-types browser-check.mts` against a dedicated local headless Chrome debugging port. It creates an isolated browser context and disposable local room, measures edit-to-render time, and checks named pointers, source carets, and that presence alone doesn't reload the artifact.
 
 Contributions: keep each change focused and include a runnable regression check. Source is MIT; dependency and external service licenses/terms remain their own.

@@ -22,6 +22,9 @@ test("publish, sign in, view and download",async t=>{
   assert.match(priv,/^\/private\//);
   const home = await (await request("/")).text();
   assert.match(home,/<body class="home">/);assert.match(home,/href="\/public"/);assert.doesNotMatch(home,/&lt;sample&gt;|<ul class="index"/);
+  assert.match(home,/href="\/favicon\.svg"/);
+  assert.doesNotMatch(home,/<text\b|HARBOUR PRESS|TIDAL STUDIES/i);
+  const icon=await request("/favicon.svg");assert.equal(icon.headers.get("Content-Type"),"image/svg+xml");assert.match(await icon.text(),/^<svg/);
   const index = await (await request("/public")).text();
   assert.match(index,/&lt;sample&gt;/); assert.doesNotMatch(index,/secret/);
   assert.match(index,/<body class="library">/);
@@ -36,7 +39,7 @@ test("publish, sign in, view and download",async t=>{
   }
   assert.equal((await request(priv.replace("/private/","/public/"))).status,404);
   const frame=await (await request(pub)).text();
-  assert.match(frame,/sandbox="allow-scripts"/); assert.doesNotMatch(frame,/<nav|<header|scenery|Archive/);
+  assert.match(frame,/sandbox="allow-scripts"/); assert.doesNotMatch(frame,/<nav|<header|scenery|Archive|favicon/);
   const preview = await request(pub+"/preview");
   assert.equal(await preview.text(),"<h1>Result</h1>");
   assert.match(preview.headers.get("Content-Security-Policy")!,/sandbox allow-scripts;/);
@@ -62,7 +65,9 @@ test("publish, sign in, view and download",async t=>{
     }
     assert.equal(url,"https://api.github.com/user"); return Response.json({id,login:"arhen"});
   });
-  assert.equal((await request(callback,withCookie(cookie))).status,403);
+  const denied=await request(callback,withCookie(cookie));
+  assert.equal(denied.status,403);
+  assert.ok(denied.headers.getSetCookie().some(s=>s.startsWith("__Host-session=;") && s.includes("Max-Age=0")));
   id = 15151850;
   const signed = await request(callback,withCookie(cookie));
   assert.equal(signed.headers.get("Location"),priv);
@@ -175,8 +180,9 @@ test("owner-managed private share links",async t=>{
   assert.equal(invalid.status,404); noStore(invalid);
   const invalidBody = await invalid.text();
   assert.equal(invalidBody,"Not found.");
-  assert.equal((await request("/s/"+token.slice(0,63)+"0/preview")).status,404);
-  assert.equal(await (await request("/s/"+token.slice(0,63)+"0/preview")).text(),invalidBody);
+  const wrong=token.slice(0,63)+(token.endsWith("0")?"1":"0");
+  assert.equal((await request("/s/"+wrong+"/preview")).status,404);
+  assert.equal(await (await request("/s/"+wrong+"/preview")).text(),invalidBody);
   assert.equal((await request("/s/short")).status,404);
   assert.equal(await (await request("/s/short")).text(),invalidBody);
   assert.equal((await request("/s/"+token+"/preview",{headers:{Authorization:"Bearer upload-only"}})).status,200);

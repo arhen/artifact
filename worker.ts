@@ -1,4 +1,4 @@
-import { archiveDocument, isArchive, type Shelf } from "./archive.ts";
+import { archiveDocument, isArchive, mark, type Shelf } from "./archive.ts";
 
 const configuredOwner = (env: Env) => /^[1-9]\d{0,19}$/.test(env.OWNER_GITHUB_ID ?? "");
 const MAX = 8 * 1024 * 1024;
@@ -24,7 +24,7 @@ function viewer(title: string, src: string, script = "") {
 function page(title: string, body: string, shelf?: Shelf) {
   return reply(shelf ? archiveDocument(esc(title),body,shelf) : `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · Artifacts</title>
 <style>:root{color-scheme:light dark;font:100%/1.55 system-ui;color:light-dark(#292a25,#edeee7);background:light-dark(#fafaf5,#20211e)}body{margin:0 auto;max-width:72rem;padding:1rem clamp(1rem,4vw,3rem)}header,nav,li{display:flex;align-items:baseline;gap:1.2rem;flex-wrap:wrap}header{justify-content:space-between;padding:1rem 0;border-bottom:1px solid}a,button{color:light-dark(#295a46,#a6d9bc);text-underline-offset:.2em}button{font:inherit;background:none;border:0;text-decoration:underline;cursor:pointer}h1{font:normal clamp(2rem,5vw,3.8rem)/1.1 Georgia,serif;margin:3rem 0 1rem}main{overflow-wrap:anywhere}ul{list-style:none;padding:0}li{padding:.65rem 0;border-bottom:1px solid light-dark(#d1d4ca,#50544b);justify-content:space-between}small,time{font-variant-numeric:tabular-nums}iframe{display:block;box-sizing:border-box;width:100%;height:70vh;background:white;border:1px solid #898c80;margin:1rem 0}nav form{margin:0}:focus-visible{outline:2px solid currentColor;outline-offset:3px}</style>
-<header><b>Artifact library</b><nav aria-label="Library"><a href="/">Public</a><a href="/private">Private</a></nav></header><main><h1>${esc(title)}</h1>${body}</main></html>`,200,{"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin"});
+<header><b>Artifact library</b><nav aria-label="Library"><a href="/">Public</a><a href="/private">Private</a></nav></header><main><h1>${esc(title)}</h1>${body}</main></html>`,200,{"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin",...(shelf ? {"Content-Security-Policy":baseCSP+"; img-src 'self'"} : {})});
 }
 const cookie = (name: string, value: string, ttl: number) => `__Host-${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${ttl}`;
 const getCookie = (req: Request, name: string) => req.headers.get("Cookie")?.split(/;\s*/).find(s=>s.startsWith("__Host-"+name+"="))?.slice(name.length+8);
@@ -42,7 +42,7 @@ async function owner(req: Request, env: Env) {
   return !!(configuredOwner(env) && sessionReady(env) && m && Number(m[1]) > Date.now() && await hash(m[2]) === await hash(await signature(env.SESSION_SECRET,env.OWNER_GITHUB_ID+":"+m[1])));
 }
 const livePath = new RegExp("^(?:/live(?:/"+uuid+"(?:/workbench)?)?|/published/"+uuid+"(?:/v/[1-9][0-9]{0,8})?)$");
-const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
+const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || shareManage.test(p ?? "") || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
 async function auth(req: Request, url: URL, env: Env) {
   if (!configuredOwner(env) || !sessionReady(env) || !env.PUBLIC_ORIGIN || url.origin!==env.PUBLIC_ORIGIN || !env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return reply("GitHub sign-in is not configured.",503);
   const callback = env.PUBLIC_ORIGIN+"/auth/callback";
@@ -64,7 +64,11 @@ async function auth(req: Request, url: URL, env: Env) {
   if (!access_token) return reply("GitHub did not authorize this sign-in.",403);
   const user = await fetch("https://api.github.com/user",{redirect:"manual",headers:{Authorization:"Bearer "+access_token,"User-Agent":"arhen-artifact",Accept:"application/vnd.github+json"}});
   if (!user.ok) return reply("Could not verify GitHub identity.",502);
-  if (String((await user.json<{id:number}>()).id) !== env.OWNER_GITHUB_ID) return reply("This library is restricted to its owner.",403,{"Set-Cookie":cookie("oauth","",0)});
+  if (String((await user.json<{id:number}>()).id) !== env.OWNER_GITHUB_ID) {
+    const denied=reply("This library is restricted to its owner.",403,{"Set-Cookie":cookie("oauth","",0)});
+    denied.headers.append("Set-Cookie",cookie("session","",0));
+    return denied;
+  }
   const expiry = String(Date.now()+8*3600e3);
   const res = redirect(safeNext(next),{"Set-Cookie":cookie("session",expiry+"."+await signature(env.SESSION_SECRET,env.OWNER_GITHUB_ID+":"+expiry),8*3600)});
   res.headers.append("Set-Cookie",cookie("oauth","",0));
@@ -122,6 +126,7 @@ async function serve(req: Request, env: Env) {
   if (req.method !== "GET") return reply("Method not allowed.",405);
   if (p === "/auth/login" || p === "/auth/callback") return auth(req,url,env);
   const hosted=isArchive(env);
+  if(hosted && p==="/favicon.svg")return reply(mark,200,{"Content-Type":"image/svg+xml","Cache-Control":"public, max-age=86400"});
   if(hosted && p==="/")return page("A library of web artifacts.",'<p>Browse shared work in <a href="/public">Public</a>, or sign in to open your <a href="/private">Private</a> library.</p>',"home");
   const match = route.exec(p), library = p === (hosted ? "/public" : "/") || p === "/private";
   if (!match && !library) return reply("Not found.",404);
@@ -133,7 +138,7 @@ async function serve(req: Request, env: Env) {
     const rows = list.objects.map(o=>{const label=esc(decodeURIComponent(o.customMetadata?.name ?? o.key));const share=scope==="private"?` · <a href="/${esc(o.key)}/shares">Share</a>` : "";return `<li><a href="/${esc(o.key)}">${label}</a><small><time>${o.uploaded.toISOString().slice(0,10)}</time> · <a href="/${esc(o.key)}/download" aria-label="Download ${label}">Download</a>${share}</small></li>`;}).join("");
     if (hosted) {
       const publicShelf = scope === "public", title = publicShelf ? "Public library" : "Private library";
-      const heading = publicShelf ? '<p class="meta">Anyone may read these files.</p>' : '<p class="meta">Private shelf · Only you can read these files.</p>';
+      const heading = publicShelf ? '<p class="meta">Anyone may read these files.</p>' : '<p class="meta">Owner-only library · Share individual files by link.</p>';
       const contents = rows ? '<ul class="index">'+rows+'</ul>' : '<p class="empty">No '+scope+' artifacts yet.</p>';
       const next = list.truncated ? '<a href="?cursor='+encodeURIComponent(list.cursor)+'">Next page →</a>' : "";
       const actions = publicShelf ? "" : '<div class="actions"><a href="/live">Open live drafts</a><form method="post" action="/auth/logout"><button>Sign out</button></form></div>';
@@ -152,7 +157,7 @@ async function serve(req: Request, env: Env) {
   return reply("body" in obj ? (obj as R2ObjectBody).body : null,200,{"Content-Type":download ? "application/octet-stream" : type+(type.startsWith("text/") ? "; charset=utf-8" : ""),"Content-Disposition":download ? "attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,c=>"%"+c.charCodeAt(0).toString(16)) : "inline","Content-Security-Policy":sandbox});
 }
 function shareExpiry(form: URLSearchParams, now: number): { exp: number | null } | { error: string } {
-  const mode = form.get("mode") ?? "never";
+  const mode = form.get("mode");
   if (mode === "never") return { exp: null };
   if (mode === "ttl") {
     const mult = shareTTL[form.get("ttl_unit") ?? ""];
@@ -191,8 +196,8 @@ async function shareRecord(env: Env, token: string) {
   if (!obj) return null;
   const md = obj.customMetadata ?? {};
   if (!shareTarget.test(md.target ?? "")) return null;
-  const exp = md.exp ? Number(md.exp) : null;
-  if (exp !== null && !(exp > Date.now())) return null;
+  const exp = md.exp === "" ? null : Number(md.exp);
+  if (exp !== null && (!Number.isSafeInteger(exp) || exp <= Date.now())) return null;
   return { target: md.target as string, exp };
 }
 async function shareServe(token: string, mode: string | undefined, env: Env) {
@@ -234,7 +239,7 @@ async function sharePage(req: Request, env: Env, url: URL, id: string, opts: { t
   if (!obj) return reply("Not found.",404);
   const name = decodeURIComponent(obj.customMetadata?.name ?? key);
   const form = opts.form;
-  const mode = form?.get("mode") ?? "never";
+  const mode = form?.get("mode") ?? "ttl";
   const radio = (v: string) => `name="mode" value="${v}"${mode === v ? " checked" : ""}`;
   const {shares,next} = await sharesFor(env,key,url.searchParams.get("cursor") || undefined);
   const rows = shares.map(s=>`<li><code>${s.id.slice(0,12)}…</code> · created ${esc(new Date(s.created).toISOString())} · expires ${s.exp ? esc(new Date(s.exp).toISOString()) : "never"} <form method="post" action="/shares/${s.id}/revoke"><button>Revoke</button></form></li>`).join("");
@@ -243,20 +248,28 @@ async function sharePage(req: Request, env: Env, url: URL, id: string, opts: { t
     +(opts.error ? `<p><strong>Could not create a link:</strong> ${esc(opts.error)}</p>` : "")
     +`<form method="post" action="/${esc(key)}/shares"><fieldset><legend>New link</legend>`
     +`<label><input type="radio" ${radio("never")}> Never expires</label>`
-    +`<label><input type="radio" ${radio("ttl")}> Expires in <input name="ttl_value" inputmode="numeric" pattern="[0-9]+" size="6" value="${esc(form?.get("ttl_value") ?? "")}"> <select name="ttl_unit">${["seconds","minutes","hours","days","weeks"].map(u=>`<option${(form?.get("ttl_unit") ?? "hours") === u ? " selected" : ""}>${u}</option>`).join("")}</select></label>`
-    +`<label><input type="radio" ${radio("at")}> Expires at <input type="datetime-local" name="at" value="${esc(form?.get("at") ?? "")}"> <select name="tz">${tzOptions(form?.get("tz") ?? "Z")}</select></label>`
+    +`<label><input type="radio" ${radio("ttl")}> Expires after a duration</label><input aria-label="Duration" name="ttl_value" inputmode="numeric" pattern="[0-9]+" size="6" value="${esc(form?.get("ttl_value") ?? "24")}"> <select aria-label="Duration unit" name="ttl_unit">${["seconds","minutes","hours","days","weeks"].map(u=>`<option${(form?.get("ttl_unit") ?? "hours") === u ? " selected" : ""}>${u}</option>`).join("")}</select>`
+    +`<label><input type="radio" ${radio("at")}> Expires on a date</label><input aria-label="Expiry date and time" type="datetime-local" name="at" value="${esc(form?.get("at") ?? "")}"> <select aria-label="UTC offset" name="tz">${tzOptions(form?.get("tz") ?? "Z")}</select>`
     +`<div><button>Create link</button></div></fieldset></form>`
     +`<h2>Active links</h2>`+(rows ? `<ul>${rows}</ul>` : `<p>No active links.</p>`)+(next ? `<a href="?cursor=${encodeURIComponent(next)}">More links</a>` : "")
     +`<p><a href="/${esc(key)}">Back to file</a> · <a href="/private">Private library</a></p>`;
-  return page("Share "+name,body);
+  const res=page("Share "+name,body,isArchive(env) ? "private" : undefined);
+  res.headers.set("Referrer-Policy","no-referrer");
+  return res;
 }
 async function shareCreate(req: Request, env: Env, url: URL, id: string) {
   if (!await owner(req,env) || req.headers.get("Origin") !== url.origin) return reply("Not permitted.",403);
   const key = "private/"+id;
   if (!await env.FILES.head(key)) return reply("Not found.",404);
   if (!req.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")) return reply("Expected a share form.",400);
-  const raw = await req.text();
-  if (!raw || raw.length > 2048) return reply("Expected a share form.",400);
+  const reader=req.body?.getReader();
+  if(!reader)return reply("Expected a share form.",400);
+  const chunks=[];let size=0;
+  for(;;){const {done,value}=await reader.read();if(done)break;
+    if((size+=value.byteLength)>2048){await reader.cancel();return reply("Expected a share form.",400);}
+    chunks.push(value);
+  }
+  const raw=await new Blob(chunks).text();
   const form = new URLSearchParams(raw);
   const now = Date.now();
   const parsed = shareExpiry(form,now);
