@@ -183,3 +183,88 @@ const t=setInterval(()=>{if(fs.existsSync(process.env.TEST_GATE)){clearInterval(
     } finally {await writeFile(gate,"stop");for(const b of builds)if(b.child.exitCode===null)b.child.kill();await Promise.all(builds.map(b=>b.done));}
   });
 });
+
+test("live collaboration: immediate local preview, named pins, honest status", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "artifact-collab-"));
+  const secret = createHash("sha256").update(crypto.randomUUID()).digest("hex");
+  const expiry = Date.now() + 600000;
+  const origin = "https://artifact.arhen.dev";
+  const Cookie = "__Host-session=" + expiry + "." + createHmac("sha256", secret).update("artifact-session:15151850:" + expiry).digest("hex");
+  const opts = { ...convertV4MiniflareOptions({ modules: true, scriptPath: ".cloudflare/output/v0/workers/default/bundle/index.js", compatibilityDate: "2026-10-19", durableObjects: { APPROVALS: { className: "Approvals", useSQLite: true }, ROOMS: { className: "LiveRoom", useSQLite: true } }, r2Buckets: ["FILES"], bindings: { OWNER_GITHUB_ID: "15151850", PUBLIC_ORIGIN: origin, SESSION_SECRET: secret, GITHUB_CLIENT_SECRET: "test-oauth", UPLOAD_TOKEN: "launcher-test" } }), resourcePersistencePath: dir };
+  let mf = new Miniflare(opts);
+  t.after(async () => { await mf.dispose(); await rm(dir, { recursive: true, force: true }); });
+  const req = (path: string, method = "GET", headers: Record<string, string> = {}, data?: unknown) => mf.dispatchFetch(origin + path, { method, headers, redirect: "manual", body: data === undefined ? undefined : JSON.stringify(data) });
+  const human = { Cookie, Origin: origin };
+  const room = (await req("/live?name=Pin", "POST", human)).headers.get("location")!;
+  assert.match(room, /^\/live\//);
+
+  // Watch viewer: zero chrome, ephemeral overlay, no permanent nav/header.
+  const watchRes = await req(room, "GET", human);
+  const watch = await watchRes.text();
+  assert.match(watch, /sandbox="allow-scripts"/);
+  assert.doesNotMatch(watch, /allow-same-origin|allow-top-navigation/);
+  assert.doesNotMatch(watch, /<nav|<header|Workbench|scenery/);
+  assert.match(watch, /id="pins"/);
+  assert.match(watch, /id="live-status"/);
+  assert.match(watch, /pointer-events:none/);
+  const csp = watchRes.headers.get("Content-Security-Policy")!;
+  assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /connect-src 'self' wss?:/);
+  const scriptSrc = watch.match(/<script src="([^"]+)" defer><\/script>/)?.[1];
+  assert.ok(scriptSrc);
+  const client = await (await req(scriptSrc!, "GET", human)).text();
+  // Fast socket-driven local preview: srcdoc + hidden-aware (no 350ms/rAF stall).
+  assert.match(client, /srcdoc/);
+  assert.match(client, /queueMicrotask/);
+  assert.match(client, /document\.hidden/);
+  assert.match(client, /targets/);
+  assert.match(client, /points/);
+  assert.doesNotMatch(client, /\?at=/);
+  assert.doesNotMatch(client, /allow-same-origin/);
+  // Only non-sensitive wildcard posts: payloads around postMessage must never
+  // carry source, tokens, or credentials (frame can navigate itself).
+  const hits = [...client.matchAll(/postMessage/g)];
+  assert.ok(hits.length >= 2);
+  for (const h of hits) {
+    const ctx = client.slice(Math.max(0, h.index! - 200), h.index! + 200).toLowerCase();
+    assert.doesNotMatch(ctx, /bearer|authorization|__host-session|set-cookie/);
+    assert.ok(ctx.includes("targets") || ctx.includes("points") || ctx.includes("broadcast") || ctx.includes("channel"));
+  }
+
+  // Tokens for two agents.
+  const tok = async (name: string) => ({ Authorization: "Bearer " + (await (await req(room + "/token", "POST", human, { name })).json() as { token: string }).token });
+  const a = await tok("Claude"), b = await tok("Codex");
+  const state = async (h: Record<string, string>) => (await (await req(room + "/state", "GET", h)).json() as { source: string }).source;
+  assert.equal(await state(a), "");
+  // Empty draft: content exact empty, render carries sandboxed geometry.
+  assert.equal(await (await req(room + "/content", "GET", human)).text(), "");
+  const emptyRender = await req(room + "/render", "GET", human);
+  assert.match(emptyRender.headers.get("Content-Security-Policy")!, /sandbox allow-scripts/);
+  assert.match(emptyRender.headers.get("Content-Security-Policy")!, /default-src 'none'/);
+  const emptyBody = await emptyRender.text();
+  assert.match(emptyBody, /postMessage/);
+  assert.match(emptyBody, /targets/);
+
+  // Edit with target + pointer/normalized geometry; status-only typing stays honest.
+  assert.equal((await req(room + "/edit", "POST", a, { find: "", replace: "<h1 id=t>Hi</h1>", target: "t" })).status, 200);
+  const before = await state(a);
+  // Status-only presence (typing, no pointer/target): accepted, source untouched.
+  assert.equal((await req(room + "/presence", "POST", b, { status: "Typing" })).status, 200);
+  assert.equal(await state(a), before);
+  // Both pointer and target together: rejected. Out-of-range pointer: rejected.
+  assert.equal((await req(room + "/presence", "POST", b, { pointer: { x: 0.2, y: 0.3 }, target: "t" })).status, 400);
+  assert.equal((await req(room + "/presence", "POST", b, { pointer: { x: 2, y: 0 } })).status, 400);
+  // Normalized pointer accepted; target accepted.
+  assert.equal((await req(room + "/presence", "POST", b, { status: "Reviewing", pointer: { x: 0.4, y: 0.7 } })).status, 200);
+  assert.equal((await req(room + "/presence", "POST", a, { status: "Editing", target: "t" })).status, 200);
+  assert.equal(await state(a), before);
+  // Public content stays exact source (no geometry script injected).
+  const contentRes = await req(room + "/content", "GET", human);
+  const contentText = await contentRes.text();
+  assert.equal(contentText, before);
+  assert.match(contentRes.headers.get("Content-Security-Policy")!, /sandbox allow-scripts/);
+  assert.doesNotMatch(contentText, /postMessage/);
+  const renderBody = await (await req(room + "/render", "GET", human)).text();
+  assert.ok(renderBody.includes(before));
+  assert.match(renderBody, /postMessage/);
+});
