@@ -12,7 +12,7 @@ function tidePrint() {
     });
     return '<polyline points="'+points.join(" ")+'"/>';
   });
-  return `<div class="scenery" aria-hidden="true"><svg viewBox="0 0 550 300" preserveAspectRatio="xMidYMin slice"><rect width="550" height="300" fill="#ede7ce"/><g fill="#234939" font-family="monospace" font-size="9" letter-spacing="1.3"><text x="18" y="23">HARBOUR PRESS</text><text x="531" y="23" text-anchor="end">TIDAL STUDIES / I</text></g><circle cx="345" cy="107" r="64" fill="#df6c38"/><g stroke="#214d3d" stroke-width="1.25" fill="none">${lines.join("")}</g></svg></div>`;
+  return `<div class="scenery" aria-hidden="true"><svg viewBox="0 0 550 300" preserveAspectRatio="xMidYMin slice"><rect width="550" height="300" fill="#ede7ce"/><circle cx="345" cy="107" r="64" fill="#df6c38"/><g stroke="#214d3d" stroke-width="1.25" fill="none">${lines.join("")}</g></svg></div>`;
 }
 let cover: string | undefined;
 
