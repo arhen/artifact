@@ -70,7 +70,7 @@ export class LiveRoom extends YServer {
   }
   async onRequest(req: Request) {
     const op = new URL(req.url).pathname.slice(1);
-    if (op === "render") return reply(this.source.toString().replace(/^(\s*<!doctype\s+html[^>]*>)?/i,(_,doctype)=>(doctype ?? "")+"<script>"+geometry+"</script>"),200,{"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":sandbox});
+    if (op === "content" || op === "render") return reply(op==="content" ? this.source.toString() : this.source.toString().replace(/^(\s*<!doctype\s+html[^>]*>)?/i,(_,doctype)=>(doctype ?? "")+"<script>"+geometry+"</script>"),200,{"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":sandbox});
     if (op === "versions") return json(this.db.exec("SELECT n,path FROM versions ORDER BY n DESC LIMIT 100").toArray());
     if (op.startsWith("published")) {
       const n = op.split("/")[1];

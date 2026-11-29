@@ -1,22 +1,37 @@
 import client,{clientPath} from "virtual:live-client";
+import { isArchive } from "./archive.ts";
 import { pairing } from "./approval.ts";
 export { Approvals } from "./approval.ts";
-import worker,{owner,uploader,page,reply,redirect,esc,uuid,getCookie} from "./worker.ts";
+import worker,{owner,uploader,page,viewer,reply,redirect,esc,uuid,getCookie} from "./worker.ts";
 export { LiveRoom } from "./room.ts";
 
-const live = new RegExp("^/live/("+uuid+")(?:/(sync|render|state|edit|presence|token|publish|versions))?$");
+const live = new RegExp("^/live/("+uuid+")(?:/(workbench|sync|render|content|state|edit|presence|token|publish|versions))?$");
 const published = new RegExp("^/published/("+uuid+")(?:/v/([1-9][0-9]{0,8}))?$");
-const workspace = (id: string) => `<style>
+const workspace = (id: string, hosted: boolean) => {
+  const stage = `<div id="stage"><iframe id="preview" sandbox="allow-scripts" title="Live artifact preview"></iframe><div id="pins" aria-hidden="true"></div></div>`;
+  const editor = `<div id="editor"></div>`;
+  const invite = `<form id="invite"><label>Agent name <input name="name" required maxlength="32" placeholder="Claude"></label> <button>Create one-hour edit token</button></form>`;
+  const issued = `<label id="issued" hidden>Room token (share securely) <input id="credential" readonly type="password" autocomplete="off"> <button id="copy">Copy</button></label>`;
+  const release = `<form id="release"><label>Readers <select name="visibility"><option value="private">Only me</option><option value="public">Anyone</option></select></label> <button>Publish version</button></form>`;
+  const script = `<script src="${clientPath}" defer></script>`;
+  if (hosted) return `<p class="meta"><a href="/live">← Live drafts</a> · <a href="/live/${id}">View live artifact</a> · Private room · <span id="connection" role="status">Connecting…</span></p>
+<div class="workbench"><figure class="proof">${stage}<figcaption class="meta">Working proof · Live preview</figcaption></figure>
+<aside><h2>Workbench</h2><details open><summary>Edit HTML source</summary>${editor}</details>
+<details open><summary>Agent activity &amp; invitations</summary><p id="agents" class="meta">No active agents</p>${invite}${issued}</details>
+<details open><summary>Publish a snapshot</summary>${release}<p class="meta">The first release sets the audience for every version. Your working draft stays private.</p><ol id="history"></ol><p class="meta"><a href="/published/${id}">Latest release</a> · Available after first publish</p></details>
+<output id="notice" role="status"></output></aside></div>${script}`;
+  return `<style>
 #stage{position:relative;margin:1rem 0}#stage iframe{margin:0}#pins{position:absolute;inset:0;overflow:hidden;pointer-events:none}.pin{position:absolute;font:600 13px/1.4 system-ui;color:white;background:var(--ink);padding:2px 7px;border-radius:0 4px 4px;transform:translateY(9px)}.pin:before{content:"";position:absolute;left:0;top:-9px;width:8px;height:10px;background:var(--ink);clip-path:polygon(0 0,100% 100%,0 100%)}
 #agents{display:flex;flex-wrap:wrap;gap:.6rem}#agents span{border-bottom:2px solid var(--ink);padding:.2rem}#editor{border:1px solid #898c80}.cm-editor{max-height:50vh}.cm-scroller{overflow:auto}.caret{border-left:2px solid var(--ink);color:var(--ink);font:600 11px system-ui}fieldset{margin:1rem 0;max-width:55rem}input,select{font:inherit;max-width:100%}output{display:block;overflow-wrap:anywhere}#credential{width:min(48ch,95%)}#connection{font-weight:600}
-</style><p><a href="/live">All live drafts</a> · Private workspace · <span id="connection" role="status">Connecting…</span></p>
+</style><p><a href="/live">All live drafts</a> · <a href="/live/${id}">View live artifact</a> · Private workspace · <span id="connection" role="status">Connecting…</span></p>
 <div id="agents" aria-label="Agent activity">No active agents</div>
-<div id="stage"><iframe id="preview" sandbox="allow-scripts" title="Live artifact preview"></iframe><div id="pins" aria-hidden="true"></div></div>
-<details><summary>Edit HTML source</summary><div id="editor"></div></details>
-<fieldset><legend>Invite an agent to this draft</legend><form id="invite"><label>Agent name <input name="name" required maxlength="32" placeholder="Claude"></label> <button>Create one-hour edit token</button></form>
-<label id="issued" hidden>Room token (share securely) <input id="credential" readonly type="password" autocomplete="off"> <button id="copy">Copy</button></label></fieldset>
-<fieldset><legend>Publish a snapshot</legend><form id="release"><label>Readers <select name="visibility"><option value="private">Only me</option><option value="public">Anyone</option></select></label> <button>Publish version</button></form><p>Latest release (available after first publish): <a href="/published/${id}">/published/${id}</a></p><ol id="history"></ol></fieldset>
-<output id="notice" role="status"></output><script src="${clientPath}" defer></script>`;
+${stage}
+<details><summary>Edit HTML source</summary>${editor}</details>
+<fieldset><legend>Invite an agent to this draft</legend>${invite}
+${issued}</fieldset>
+<fieldset><legend>Publish a snapshot</legend>${release}<p>Latest release (available after first publish): <a href="/published/${id}">/published/${id}</a></p><ol id="history"></ol></fieldset>
+<output id="notice" role="status"></output>${script}`;
+};
 
 async function createBuild(name: string,env: Env) {
   const id=crypto.randomUUID(),room="/live/"+id,stub=env.ROOMS.get(env.ROOMS.idFromName(id));
@@ -60,7 +75,7 @@ async function handle(req: Request,env: Env) {
     if (!/^Bearer [a-f0-9-]{36}$/.test(req.headers.get("Authorization") || "") || !await env.FILES.head("drafts/"+id)) return reply("Room token required.",401);
     return forward(op,{Authorization:req.headers.get("Authorization")!});
   }
-  if (!await owner(req,env)) return method==="GET" && !op && !pub ? redirect("/auth/login?next="+encodeURIComponent(p)) : reply("Not found.",404);
+  if (!await owner(req,env)) return method==="GET" && (!op || op==="workbench") && !pub ? redirect("/auth/login?next="+encodeURIComponent(p)) : reply("Not found.",404);
   if ((socket || method==="POST") && req.headers.get("Origin")!==url.origin) return reply("Wrong origin.",403);
   if (p==="/live") {
     if (method==="POST") {
@@ -73,19 +88,24 @@ async function handle(req: Request,env: Env) {
       const key=crypto.randomUUID(), name=(title || "Untitled draft").trim();
       if (!name || name.length>80 || /[\x00-\x1f\x7f]/.test(name)) return reply("Invalid draft title.",400);
       await env.FILES.put("drafts/"+key,"",{customMetadata:{name:encodeURIComponent(name)}});
-      return redirect("/live/"+key);
+      return redirect("/live/"+key+(url.searchParams.get("open")==="workbench" ? "/workbench" : ""));
     }
     if (method!=="GET") return reply("Method not allowed.",405);
     const list=await env.FILES.list({prefix:"drafts/",limit:100,include:["customMetadata"],cursor:url.searchParams.get("cursor")||undefined});
-    return page("Live drafts",'<form method="post"><label>Draft title <input name="name" maxlength="80" required></label> <button>Create live draft</button></form><ul>'+list.objects.map(o=>'<li><a href="/live/'+esc(o.key.slice(7))+'">'+esc(decodeURIComponent(o.customMetadata?.name ?? "Draft"))+' · '+esc(o.key.slice(7,15))+'</a></li>').join("")+'</ul>'+(list.truncated?'<a href="?cursor='+encodeURIComponent(list.cursor)+'">More drafts</a>':''));
+    if (isArchive(env)) {
+      const rows=list.objects.map(o=>`<li><a href="/live/${esc(o.key.slice(7))}">${esc(decodeURIComponent(o.customMetadata?.name ?? "Draft"))}</a><small class="meta"><a href="/live/${esc(o.key.slice(7))}/workbench">Open workbench</a></small></li>`).join("");
+      return page("Live drafts",'<p>Work in private. Publish a snapshot when it’s ready.</p><form class="formrow" method="post" action="/live?open=workbench"><label>Draft title<input name="name" maxlength="80" required placeholder="Name your draft"></label><button>Create draft</button></form>'+(rows ? '<ul class="index">'+rows+'</ul>' : '<p class="empty">No live drafts yet. Name your first draft above to open its workbench.</p>')+(list.truncated ? '<a href="?cursor='+encodeURIComponent(list.cursor)+'">More drafts →</a>' : ""), "live");
+    }
+    return page("Live drafts",'<form method="post" action="/live?open=workbench"><label>Draft title <input name="name" maxlength="80" required></label> <button>Create live draft</button></form><ul>'+list.objects.map(o=>'<li><a href="/live/'+esc(o.key.slice(7))+'">'+esc(decodeURIComponent(o.customMetadata?.name ?? "Draft"))+' · '+esc(o.key.slice(7,15))+'</a> <a href="/live/'+esc(o.key.slice(7))+'/workbench">Open workbench</a></li>').join("")+'</ul>'+(list.truncated?'<a href="?cursor='+encodeURIComponent(list.cursor)+'">More drafts</a>':''));
   }
   if (!m) return reply("Not found.",404);
   const obj=await env.FILES.head("drafts/"+id);
   if (!obj) return reply("Draft not found.",404);
   if (op==="sync" && socket && method==="GET") return forward(op,{"X-Session-End":getCookie(req,"session")!.split(".")[0]});
-  if ((["render","versions"].includes(op) && method==="GET") || (["token","publish"].includes(op) && method==="POST")) return forward(op,{"X-Draft-Name":obj.customMetadata?.name ?? "Draft"});
-  if (op || method!=="GET") return reply("Method not allowed.",405);
-  const res=page(decodeURIComponent(obj.customMetadata?.name ?? "Draft"),workspace(id));
+  if ((["render","content","versions"].includes(op) && method==="GET") || (["token","publish"].includes(op) && method==="POST")) return forward(op,{"X-Draft-Name":obj.customMetadata?.name ?? "Draft"});
+  if ((op && op!=="workbench") || method!=="GET") return reply("Method not allowed.",405);
+  const hosted=isArchive(env), title=decodeURIComponent(obj.customMetadata?.name ?? "Draft");
+  const res=op==="workbench" ? page(title,workspace(id,hosted),hosted ? "live" : undefined) : viewer(title,p+"/content",`<script src="${clientPath}" defer></script>`);
   res.headers.set("Content-Security-Policy",res.headers.get("Content-Security-Policy")+"; script-src 'self'; connect-src 'self' "+url.origin.replace(/^http/,"ws"));
   return res;
 }

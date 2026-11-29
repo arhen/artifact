@@ -19,15 +19,23 @@ test("publish, sign in, view and download",async t=>{
   assert.equal(privRes.status,201);
   const priv = new URL((await privRes.json<{url:string}>()).url).pathname, pub = new URL((await pubRes.json<{url:string}>()).url).pathname;
   assert.match(priv,/^\/private\//);
-  const index = await (await request("/")).text();
+  const home = await (await request("/")).text();
+  assert.match(home,/<body class="home">/);assert.match(home,/href="\/public"/);assert.doesNotMatch(home,/&lt;sample&gt;|<ul class="index"/);
+  const index = await (await request("/public")).text();
   assert.match(index,/&lt;sample&gt;/); assert.doesNotMatch(index,/secret/);
+  assert.match(index,/<body class="library">/);
+  for (const origin of ["https://selfhost.example",""]) {
+    const other = await worker.fetch(new Request("https://artifact.arhen.dev/"),{...env,PUBLIC_ORIGIN:origin});
+    assert.match(await other.text(),/<h1>Public artifacts<\/h1>/);
+  }
   assert.equal((await request(priv)).status,303);
   for (const suffix of ["/download","/preview"]) {
     assert.equal((await request(priv+suffix,{headers:{Authorization:"Bearer upload-only"}})).status,404);
     assert.equal((await request(priv+suffix,{headers:{Cookie:"__Host-session=invalid"}})).status,404);
   }
   assert.equal((await request(priv.replace("/private/","/public/"))).status,404);
-  assert.match(await (await request(pub)).text(),/sandbox="allow-scripts"/);
+  const frame=await (await request(pub)).text();
+  assert.match(frame,/sandbox="allow-scripts"/); assert.doesNotMatch(frame,/<nav|<header|scenery|Archive/);
   const preview = await request(pub+"/preview");
   assert.equal(await preview.text(),"<h1>Result</h1>");
   assert.match(preview.headers.get("Content-Security-Policy")!,/sandbox allow-scripts;/);

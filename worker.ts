@@ -1,3 +1,5 @@
+import { archiveDocument, isArchive, type Shelf } from "./archive.ts";
+
 const configuredOwner = (env: Env) => /^[1-9]\d{0,19}$/.test(env.OWNER_GITHUB_ID ?? "");
 const MAX = 8 * 1024 * 1024;
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -10,8 +12,11 @@ const mime = new Map(Object.entries({html:"text/html",htm:"text/html",txt:"text/
 function reply(body: BodyInit | null, status = 200, headers: Record<string,string> = {}) {
   return new Response(body,{status,headers:{"Cache-Control":"private, no-store","Content-Security-Policy":baseCSP,"Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin",...headers}});
 }
-function page(title: string, body: string) {
-  return reply(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · Artifacts</title>
+function viewer(title: string, src: string, script = "") {
+  return reply(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}</style><iframe id="preview" sandbox="allow-scripts" title="${esc(title)}" src="${esc(src)}"></iframe>${script}</html>`,200,{"Content-Type":"text/html; charset=utf-8"});
+}
+function page(title: string, body: string, shelf?: Shelf) {
+  return reply(shelf ? archiveDocument(esc(title),body,shelf) : `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · Artifacts</title>
 <style>:root{color-scheme:light dark;font:100%/1.55 system-ui;color:light-dark(#292a25,#edeee7);background:light-dark(#fafaf5,#20211e)}body{margin:0 auto;max-width:72rem;padding:1rem clamp(1rem,4vw,3rem)}header,nav,li{display:flex;align-items:baseline;gap:1.2rem;flex-wrap:wrap}header{justify-content:space-between;padding:1rem 0;border-bottom:1px solid}a,button{color:light-dark(#295a46,#a6d9bc);text-underline-offset:.2em}button{font:inherit;background:none;border:0;text-decoration:underline;cursor:pointer}h1{font:normal clamp(2rem,5vw,3.8rem)/1.1 Georgia,serif;margin:3rem 0 1rem}main{overflow-wrap:anywhere}ul{list-style:none;padding:0}li{padding:.65rem 0;border-bottom:1px solid light-dark(#d1d4ca,#50544b);justify-content:space-between}small,time{font-variant-numeric:tabular-nums}iframe{display:block;box-sizing:border-box;width:100%;height:70vh;background:white;border:1px solid #898c80;margin:1rem 0}nav form{margin:0}:focus-visible{outline:2px solid currentColor;outline-offset:3px}</style>
 <header><b>Artifact library</b><nav aria-label="Library"><a href="/">Public</a><a href="/private">Private</a></nav></header><main><h1>${esc(title)}</h1>${body}</main></html>`,200,{"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin"});
 }
@@ -30,7 +35,7 @@ async function owner(req: Request, env: Env) {
   const m = /^(\d{13})\.([a-f0-9]{64})$/.exec(token);
   return !!(configuredOwner(env) && sessionReady(env) && m && Number(m[1]) > Date.now() && await hash(m[2]) === await hash(await signature(env.SESSION_SECRET,env.OWNER_GITHUB_ID+":"+m[1])));
 }
-const livePath = new RegExp("^(?:/live(?:/"+uuid+")?|/published/"+uuid+"(?:/v/[1-9][0-9]{0,8})?)$");
+const livePath = new RegExp("^(?:/live(?:/"+uuid+"(?:/workbench)?)?|/published/"+uuid+"(?:/v/[1-9][0-9]{0,8})?)$");
 const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
 async function auth(req: Request, url: URL, env: Env) {
   if (!configuredOwner(env) || !sessionReady(env) || !env.PUBLIC_ORIGIN || url.origin!==env.PUBLIC_ORIGIN || !env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return reply("GitHub sign-in is not configured.",503);
@@ -89,14 +94,24 @@ async function serve(req: Request, env: Env) {
   if (p === "/auth/logout" && req.method === "POST" && req.headers.get("Origin") === url.origin) return redirect("/",{"Set-Cookie":cookie("session","",0)});
   if (req.method !== "GET") return reply("Method not allowed.",405);
   if (p === "/auth/login" || p === "/auth/callback") return auth(req,url,env);
-  const match = route.exec(p), library = p === "/" || p === "/private";
+  const hosted=isArchive(env);
+  if(hosted && p==="/")return page("A library of web artifacts.",'<p>Browse shared work in <a href="/public">Public</a>, or sign in to open your <a href="/private">Private</a> library.</p>',"home");
+  const match = route.exec(p), library = p === (hosted ? "/public" : "/") || p === "/private";
   if (!match && !library) return reply("Not found.",404);
-  const scope = match?.[1] ?? (p === "/" ? "public" : "private");
+  const scope = match?.[1] ?? (p === "/private" ? "private" : "public");
   if (scope === "private" && !await owner(req,env)) return match?.[3] ? reply("Not found.",404) : redirect("/auth/login?next="+encodeURIComponent(p));
   if (library) {
     const cursor = url.searchParams.get("cursor") || undefined;
     const list = await env.FILES.list({prefix:scope+"/",limit:100,cursor,include:["customMetadata"]});
-    const rows = list.objects.map(o=>`<li><a href="/${esc(o.key)}">${esc(decodeURIComponent(o.customMetadata?.name ?? o.key))}</a><time>${o.uploaded.toISOString().slice(0,10)}</time></li>`).join("");
+    const rows = list.objects.map(o=>`<li><a href="/${esc(o.key)}">${esc(decodeURIComponent(o.customMetadata?.name ?? o.key))}</a><small><time>${o.uploaded.toISOString().slice(0,10)}</time> · <a href="/${esc(o.key)}/download" aria-label="Download ${esc(decodeURIComponent(o.customMetadata?.name ?? o.key))}">Download</a></small></li>`).join("");
+    if (hosted) {
+      const publicShelf = scope === "public", title = publicShelf ? "Public library" : "Private library";
+      const heading = publicShelf ? '<p class="meta">Anyone may read these files.</p>' : '<p class="meta">Private shelf · Only you can read these files.</p>';
+      const contents = rows ? '<ul class="index">'+rows+'</ul>' : '<p class="empty">No '+scope+' artifacts yet.</p>';
+      const next = list.truncated ? '<a href="?cursor='+encodeURIComponent(list.cursor)+'">Next page →</a>' : "";
+      const actions = publicShelf ? "" : '<div class="actions"><a href="/live">Open live drafts</a><form method="post" action="/auth/logout"><button>Sign out</button></form></div>';
+      return page(title,heading+contents+next+actions,publicShelf ? "public" : "private");
+    }
     return page(scope === "public" ? "Public artifacts" : "Private library",(rows ? "<ul>"+rows+"</ul>" : "<p>No "+scope+" artifacts yet.</p>")+(list.truncated ? '<a href="?cursor='+encodeURIComponent(list.cursor)+'">Next page</a>' : "")+(scope === "private" ? '<p><a href="/live">Live drafts</a></p><form method="post" action="/auth/logout"><button>Sign out</button></form>' : ""));
   }
   if (!match) return reply("Not found.",404);
@@ -105,11 +120,11 @@ async function serve(req: Request, env: Env) {
   if (!obj) return reply("Not found.",404);
   const name = decodeURIComponent(obj.customMetadata?.name ?? key);
   const type = mime.get(name.split(".").pop()!.toLowerCase());
-  if (!mode) return page(name,`<p>${scope === "private" ? "Private · Only you" : "Public · Anyone can view"} · <a href="/${key}/download">Download original</a></p>`+(type ? `<iframe sandbox="allow-scripts" title="Artifact preview" src="/${key}/preview"></iframe>` : "<p>Download this file to open it.</p>"));
+  if (!mode) return type ? viewer(name,"/"+key+"/preview") : redirect("/"+key+"/download");
   const download = mode === "/download" || !type;
   return reply("body" in obj ? (obj as R2ObjectBody).body : null,200,{"Content-Type":download ? "application/octet-stream" : type+(type.startsWith("text/") ? "; charset=utf-8" : ""),"Content-Disposition":download ? "attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,c=>"%"+c.charCodeAt(0).toString(16)) : "inline","Content-Security-Policy":sandbox});
 }
-export { owner, page, reply, redirect, esc, sandbox, uuid, hash, getCookie };
+export { owner, page, viewer, reply, redirect, esc, sandbox, uuid, hash, getCookie };
 export default {async fetch(req: Request,env: Env) {
   try { return await serve(req,env); } catch { return reply("Artifact service unavailable. Try again.",503); }
 }};

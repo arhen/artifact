@@ -20,6 +20,12 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
   assert.equal((await req("/live")).status,303);
   const create=await req("/live?name=Test","POST",human);
   const room=create.headers.get("location");assert.ok(room);assert.match(room,/^\/live\//);
+  const watch=await (await req(room,"GET",human)).text();
+  assert.match(watch,/sandbox="allow-scripts"/);assert.doesNotMatch(watch,/<nav|<header|Workbench|scenery/);
+  assert.equal((await req(room+"/content")).status,404);
+  const desk=await (await req(room+"/workbench","GET",human)).text();
+  assert.match(desk,/<h2>Workbench<\/h2>/);
+  for(const id of ["preview","editor","agents","invite","credential","release","history","notice"])assert.ok(desk.includes('id="'+id+'"'));
   assert.equal((await req(room+"/render")).status,404);
   assert.equal((await req(room+"/sync","GET",{Cookie,Origin:"https://else.invalid",Upgrade:"websocket"})).status,403);
   const tok=async (name:string)=>{
@@ -52,6 +58,8 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
     assert.ok(seen.some(s=>typeof s!=="string"));
     assert.ok(seen.some(s=>typeof s==="string" && s.includes("Claude") && s.includes("Reviewing")));ws.close();
   }
+  const content=await req(room+"/content","GET",human);
+  assert.equal(await content.text(),source);assert.match(content.headers.get("Content-Security-Policy")!,/sandbox allow-scripts/);
   const post=(visibility:string,src:string)=>req(room+"/publish","POST",human,{visibility,expected:createHash("sha256").update(src).digest("hex")});
   assert.equal((await post("public","stale")).status,409);
   const v1=await (await post("public",source)).json() as {latest:string;url:string};

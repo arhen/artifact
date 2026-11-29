@@ -30,7 +30,7 @@ Approve the terminal request on your phone or computer. Each invocation creates 
 
 Alternatively run `artifact-build "Interactive launch checklist"` to spawn a Structure agent and a Design agent via the locally authenticated Pi CLI. It prints both URLs before starting either process. Live updates are on by default; `--no-live` only transfers the completed result. Closing the viewer does not stop the agents; killing the launcher does. Grants expire after one hour; there is no automatic renewal or unattended restart.
 
-**Browser routes:** `/live/<id>` is owner-only. `/published/<id>` resolves to the latest published release. `/published/<id>/v/1` stays pinned. Release visibility is fixed on first publish. Private drafts never become public merely because a version was published.
+**Browser routes:** The hosted homepage points to `/public` and `/private`; other installations keep their public index at `/`. On every host, an artifact owns its presentation: live views and published snapshots display the author's source in a full-window sandbox, without library themes or navigation. `/live/<id>` watches the private draft. Open `/live/<id>/workbench` from the drafts list to edit, invite agents or publish. `/published/<id>` resolves to the latest published release. `/published/<id>/v/1` stays pinned. Release visibility is fixed on first publish. Private drafts never become public merely because a version was published.
 
 ## HTTP integration
 

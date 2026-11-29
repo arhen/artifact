@@ -1,3 +1,4 @@
+import { isArchive } from "./archive.ts";
 import { DurableObject } from "cloudflare:workers";
 import { owner, reply, redirect, esc, page, hash } from "./worker.ts";
 
@@ -37,11 +38,13 @@ export async function pairing(req: Request,env: Env,url: URL,createBuild: (name:
     return createBuild(name,env);
   }
   if(!await owner(req,env))return req.method==="GET"?redirect("/auth/login?next="+encodeURIComponent(url.pathname)):reply("Not authorized.",403);
+  const shelf = isArchive(env) ? "live" : undefined;
+  if(req.method==="GET" && shelf)return page("Approve this build?",`<div class="measure"><p>Request from your terminal: <strong>${esc(name)}</strong></p><p>Structure and Design will each receive a one-hour grant to read and edit one new private draft. Neither agent can publish or access other rooms.</p><form method="post"><label>8-character code from your terminal<input name="code" required minlength="8" maxlength="8" pattern="[a-fA-F0-9]{8}" spellcheck="false" autocomplete="off"></label><div class="actions"><button>Approve this build</button><a href="/live">Cancel</a></div></form><p class="meta">Approve only if you started this request.</p></div>`,shelf);
   if(req.method==="GET")return page("Approve a build?",`<p>Request: <strong>${esc(name)}</strong></p><p>This device will receive two one-hour credentials (Structure and Design) to read and edit one new private draft. It cannot publish or access other rooms. Only continue if you started this request.</p><form method="post"><label>Enter the 8-character code shown in your terminal <input name="code" required minlength="8" maxlength="8" autocomplete="off"></label> <button>Approve this build</button></form><p>To decline, close this page.</p>`);
   if(req.method!=="POST" || req.headers.get("Origin")!==url.origin)return reply("Not permitted.",403);
   const n=Number(req.headers.get("Content-Length"));
   if (!n || n>128 || !req.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")) return reply("Invalid approval.",400);
   if ((new URLSearchParams(await req.text()).get("code") || "").toLowerCase()!==id.slice(0,8))return reply("Code does not match. Check your terminal.",403);
   if(!await db.approve(receipt,expires))return reply("Already approved. Start a new request if necessary.",409);
-  return page("Build approved","<p>Return to the requesting device. You can close this page.</p>");
+  return page("Build approved","<p>Return to the requesting device. You can close this page.</p>",shelf);
 }
