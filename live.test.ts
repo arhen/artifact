@@ -21,7 +21,7 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
   const create=await req("/live?name=Test","POST",human);
   const room=create.headers.get("location");assert.ok(room);assert.match(room,/^\/live\//);
   const watch=await (await req(room,"GET",human)).text();
-  assert.match(watch,/sandbox="allow-scripts"/);assert.doesNotMatch(watch,/<nav|<header|Workbench|scenery/);
+  assert.match(watch,/sandbox="allow-scripts"/);assert.doesNotMatch(watch,/<nav|Workbench|scenery/);
   assert.equal((await req(room+"/content")).status,404);
   const desk=await (await req(room+"/workbench","GET",human)).text();
   assert.match(desk,/<h2>Workbench<\/h2>/);
@@ -198,12 +198,12 @@ test("live collaboration: isolated preview, named pins, honest status", async t 
   const room = (await req("/live?name=Pin", "POST", human)).headers.get("location")!;
   assert.match(room, /^\/live\//);
 
-  // Watch viewer: zero chrome, ephemeral overlay, no permanent nav/header.
+  // The hosted return bar is outside the sandbox and the presence layer.
   const watchRes = await req(room, "GET", human);
   const watch = await watchRes.text();
   assert.match(watch, /sandbox="allow-scripts"/);
   assert.doesNotMatch(watch, /allow-same-origin|allow-top-navigation/);
-  assert.doesNotMatch(watch, /<nav|<header|Workbench|scenery/);
+  assert.match(watch,/Back to Artifact/); assert.doesNotMatch(watch, /<nav|Workbench|scenery/);
   assert.match(watch, /id="pins"/);
   assert.match(watch, /id="live-status"/);
   assert.match(watch, /pointer-events:none/);

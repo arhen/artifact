@@ -1,4 +1,4 @@
-import { archiveDocument, isArchive, mark, type Shelf } from "./archive.ts";
+import { archiveDocument, isArchive, mark, returnBanner, type Shelf } from "./archive.ts";
 
 const configuredOwner = (env: Env) => /^[1-9]\d{0,19}$/.test(env.OWNER_GITHUB_ID ?? "");
 const MAX = 8 * 1024 * 1024;
@@ -18,8 +18,8 @@ const mime = new Map(Object.entries({html:"text/html",htm:"text/html",txt:"text/
 function reply(body: BodyInit | null, status = 200, headers: Record<string,string> = {}) {
   return new Response(body,{status,headers:{"Cache-Control":"private, no-store","Content-Security-Policy":baseCSP,"Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin",...headers}});
 }
-function viewer(title: string, src: string, script = "") {
-  return reply(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}</style><iframe id="preview" sandbox="allow-scripts" title="${esc(title)}" src="${esc(src)}"></iframe>${script}</html>`,200,{"Content-Type":"text/html; charset=utf-8"});
+function viewer(title: string, src: string, hosted: boolean, overlay = "") {
+  return reply(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>html,body,iframe{margin:0;width:100%;height:100%;border:0}body{display:flex;flex-direction:column}main{position:relative;flex:1;min-height:0}iframe{display:block}</style><body>${hosted ? returnBanner : ""}<main><iframe id="preview" sandbox="allow-scripts" title="${esc(title)}" src="${esc(src)}"></iframe>${overlay}</main></body></html>`,200,{"Content-Type":"text/html; charset=utf-8"});
 }
 function page(title: string, body: string, shelf?: Shelf) {
   return reply(shelf ? archiveDocument(esc(title),body,shelf) : `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · Artifacts</title>
@@ -152,7 +152,7 @@ async function serve(req: Request, env: Env) {
   if (!obj) return reply("Not found.",404);
   const name = decodeURIComponent(obj.customMetadata?.name ?? key);
   const type = mime.get(name.split(".").pop()!.toLowerCase());
-  if (!mode) return type ? viewer(name,"/"+key+"/preview") : redirect("/"+key+"/download");
+  if (!mode) return type ? viewer(name,"/"+key+"/preview",hosted) : redirect("/"+key+"/download");
   const download = mode === "/download" || !type;
   return reply("body" in obj ? (obj as R2ObjectBody).body : null,200,{"Content-Type":download ? "application/octet-stream" : type+(type.startsWith("text/") ? "; charset=utf-8" : ""),"Content-Disposition":download ? "attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,c=>"%"+c.charCodeAt(0).toString(16)) : "inline","Content-Security-Policy":sandbox});
 }
@@ -216,7 +216,7 @@ async function shareServe(token: string, mode: string | undefined, env: Env) {
   const name = decodeURIComponent(obj.customMetadata?.name ?? sh.target);
   const type = mime.get(name.split(".").pop()!.toLowerCase());
   if (!type) return redirect("/s/"+token+"/download");
-  return viewer(name,"/s/"+token+"/preview");
+  return viewer(name,"/s/"+token+"/preview",isArchive(env));
 }
 async function sharesFor(env: Env, target: string, cursor?: string) {
   const list = await env.FILES.list({prefix:"shares/",limit:100,cursor:cursor || undefined,include:["customMetadata"]});

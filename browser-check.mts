@@ -52,6 +52,7 @@ try {
   await until(()=>desk("document.querySelector('#connection')?.textContent==='Live' && !!document.querySelector('.cm-content')"),"Workbench did not sync");
   await watch.activate();
   await until(()=>watch("window.lastProof==='Proof A'"),"Artifact did not render");
+  assert.ok(await watch("document.querySelector('header a').pathname==='/' && document.querySelector('header').getBoundingClientRect().bottom===document.querySelector('iframe').getBoundingClientRect().top && document.querySelector('#pins').getBoundingClientRect().top===document.querySelector('iframe').getBoundingClientRect().top"));
   const elapsed:number[]=[];
   for(let i=0;i<5;i++){
     const a="Proof "+String.fromCharCode(65+i),b="Proof "+String.fromCharCode(66+i),start=performance.now();
@@ -75,6 +76,8 @@ try {
   await until(async()=>await watch(cursorX)>left+20,"Design pointer did not move").catch(async e=>{throw Error(e.message+"; before "+left+"; after "+await watch(cursorX)+"; "+await watch("document.getElementById('pins')?.outerHTML"));});
   assert.equal(await watch("window.proofs"),before,"Presence reloaded the artifact");
   console.log("Named pointers and activity arrived without reloading the artifact.");
+  await watch("document.querySelector('header a').click()");
+  await until(()=>watch("location.pathname==='/' && document.body.classList.contains('home')"),"Return link did not reach the homepage");
 } finally {
   try{await call("Target.disposeBrowserContext",{browserContextId});}finally{ws.close();await mf.dispose();await rm(dir,{recursive:true,force:true});}
 }

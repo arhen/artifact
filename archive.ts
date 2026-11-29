@@ -4,6 +4,8 @@ export const isArchive = (env: Env) => env.PUBLIC_ORIGIN === "https://artifact.a
 const links = [["public","/public","Public"],["private","/private","Private"],["live","/live","Live drafts"]] as const;
 export const mark = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="111 67 800 800" width="33" height="33" aria-hidden="true"><path fill="#205746" d="M513 131 766 566 513 390 405 585H540L566 713H371L335 790H158Z"/><path fill="#db632d" d="M536 442 864 676 759 682 835 802H717L667 731 609 797Z"/></svg>';
 
+export const returnBanner = `<header class="return-bar"><style>.return-bar{flex:none;background:#f7f4e9;color:#173e32;border-bottom:1px solid #bbc2af;padding-inline:clamp(1rem,4vw,4.4rem);font:600 .875rem/1.4 system-ui,sans-serif}.return-bar a{display:inline-flex;align-items:center;gap:.5rem;min-height:44px;color:inherit;text-decoration:none}.return-bar a:hover{text-decoration:underline;text-underline-offset:.2em}.return-bar a:focus-visible{outline:2px solid #a64118;outline-offset:1px}.return-bar svg{width:23px;height:23px}</style><a href="/">${mark}Back to Artifact</a></header>`;
+
 function tidePrint() {
   const lines = Array.from({length:50},(_,i)=>{
     const points = Array.from({length:56},(_,j)=>{

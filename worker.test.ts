@@ -31,6 +31,8 @@ test("publish, sign in, view and download",async t=>{
   for (const origin of ["https://selfhost.example",""]) {
     const other = await worker.fetch(new Request("https://artifact.arhen.dev/"),{...env,PUBLIC_ORIGIN:origin});
     assert.match(await other.text(),/<h1>Public artifacts<\/h1>/);
+    const unbranded=await worker.fetch(new Request(new URL(pub,"https://selfhost.example")),{...env,PUBLIC_ORIGIN:origin});
+    assert.doesNotMatch(await unbranded.text(),/Back to Artifact|return-bar/);
   }
   assert.equal((await request(priv)).status,303);
   for (const suffix of ["/download","/preview"]) {
@@ -39,7 +41,7 @@ test("publish, sign in, view and download",async t=>{
   }
   assert.equal((await request(priv.replace("/private/","/public/"))).status,404);
   const frame=await (await request(pub)).text();
-  assert.match(frame,/sandbox="allow-scripts"/); assert.doesNotMatch(frame,/<nav|<header|scenery|Archive|favicon/);
+  assert.match(frame,/sandbox="allow-scripts"/); assert.match(frame,/Back to Artifact<\/a>/); assert.doesNotMatch(frame,/<nav|scenery|favicon/);
   const preview = await request(pub+"/preview");
   assert.equal(await preview.text(),"<h1>Result</h1>");
   assert.match(preview.headers.get("Content-Security-Policy")!,/sandbox allow-scripts;/);
@@ -162,7 +164,7 @@ test("owner-managed private share links",async t=>{
   const landing = await request("/s/"+token);
   assert.equal(landing.status,200); noStore(landing);
   const landingHtml = await landing.text();
-  assert.match(landingHtml,/sandbox="allow-scripts"/);
+  assert.match(landingHtml,/sandbox="allow-scripts"/); assert.match(landingHtml,/Back to Artifact/);
   assert.match(landingHtml,new RegExp("/s/"+token+"/preview"));
   const preview = await request("/s/"+token+"/preview");
   assert.equal(await preview.text(),"<h1>Alpha</h1>");
