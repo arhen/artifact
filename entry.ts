@@ -1,0 +1,94 @@
+import client,{clientPath} from "virtual:live-client";
+import { pairing } from "./approval.ts";
+export { Approvals } from "./approval.ts";
+import worker,{owner,uploader,page,reply,redirect,esc,uuid,getCookie} from "./worker.ts";
+export { LiveRoom } from "./room.ts";
+
+const live = new RegExp("^/live/("+uuid+")(?:/(sync|render|state|edit|presence|token|publish|versions))?$");
+const published = new RegExp("^/published/("+uuid+")(?:/v/([1-9][0-9]{0,8}))?$");
+const workspace = (id: string) => `<style>
+#stage{position:relative;margin:1rem 0}#stage iframe{margin:0}#pins{position:absolute;inset:0;overflow:hidden;pointer-events:none}.pin{position:absolute;font:600 13px/1.4 system-ui;color:white;background:var(--ink);padding:2px 7px;border-radius:0 4px 4px;transform:translateY(9px)}.pin:before{content:"";position:absolute;left:0;top:-9px;width:8px;height:10px;background:var(--ink);clip-path:polygon(0 0,100% 100%,0 100%)}
+#agents{display:flex;flex-wrap:wrap;gap:.6rem}#agents span{border-bottom:2px solid var(--ink);padding:.2rem}#editor{border:1px solid #898c80}.cm-editor{max-height:50vh}.cm-scroller{overflow:auto}.caret{border-left:2px solid var(--ink);color:var(--ink);font:600 11px system-ui}fieldset{margin:1rem 0;max-width:55rem}input,select{font:inherit;max-width:100%}output{display:block;overflow-wrap:anywhere}#credential{width:min(48ch,95%)}#connection{font-weight:600}
+</style><p><a href="/live">All live drafts</a> · Private workspace · <span id="connection" role="status">Connecting…</span></p>
+<div id="agents" aria-label="Agent activity">No active agents</div>
+<div id="stage"><iframe id="preview" sandbox="allow-scripts" title="Live artifact preview"></iframe><div id="pins" aria-hidden="true"></div></div>
+<details><summary>Edit HTML source</summary><div id="editor"></div></details>
+<fieldset><legend>Invite an agent to this draft</legend><form id="invite"><label>Agent name <input name="name" required maxlength="32" placeholder="Claude"></label> <button>Create one-hour edit token</button></form>
+<label id="issued" hidden>Room token (share securely) <input id="credential" readonly type="password" autocomplete="off"> <button id="copy">Copy</button></label></fieldset>
+<fieldset><legend>Publish a snapshot</legend><form id="release"><label>Readers <select name="visibility"><option value="private">Only me</option><option value="public">Anyone</option></select></label> <button>Publish version</button></form><p>Latest release (available after first publish): <a href="/published/${id}">/published/${id}</a></p><ol id="history"></ol></fieldset>
+<output id="notice" role="status"></output><script src="${clientPath}" defer></script>`;
+
+async function createBuild(name: string,env: Env) {
+  const id=crypto.randomUUID(),room="/live/"+id,stub=env.ROOMS.get(env.ROOMS.idFromName(id));
+  const agents=await Promise.all(["Structure","Design"].map(async name=>{
+    const r=await stub.fetch("https://room/token",{method:"POST",headers:{"x-partykit-room":id},body:JSON.stringify({name})});
+    if (!r.ok) throw Error("Could not issue room token");
+    return {name,...await r.json<{token:string;expires:number}>()};
+  }));
+  await env.FILES.put("drafts/"+id,"",{customMetadata:{name:encodeURIComponent(name)}});
+  return reply(JSON.stringify({room,published:"/published/"+id,agents}),201,{"Content-Type":"application/json",Location:room});
+}
+
+async function handle(req: Request,env: Env) {
+  const url = new URL(req.url), p=url.pathname, method=req.method;
+  if (p.startsWith("/approve/") || p.startsWith("/api/claim/")) return pairing(req,env,url,createBuild);
+  if (p==="/api/builds") {
+    if (method!=="POST") return reply("Method not allowed.",405);
+    if (!await uploader(req,env)) return reply("Upload token required.",401);
+    const name=url.searchParams.get("name")?.trim();
+    if (!name || name.length>80 || /[\x00-\x1f\x7f]/.test(name)) return reply("Invalid draft title.",400);
+    return createBuild(name,env);
+  }
+  if (p===clientPath && method==="GET") return reply(client,200,{"Content-Type":"application/javascript","Cache-Control":"public, max-age=31536000, immutable"});
+  const pub=published.exec(p), m=live.exec(p);
+  if (!m && !pub && p!=="/live") return worker.fetch(req,env);
+  const id=(m || pub)?.[1] ?? "", op=m?.[2] ?? "", socket=req.headers.get("Upgrade")?.toLowerCase()==="websocket";
+  if (socket && op!=="sync") return reply("Not found.",404);
+  const forward = (action: string,extra: Record<string,string>={})=>{
+    const stub=env.ROOMS.get(env.ROOMS.idFromName(id));
+    const headers=new Headers(extra);
+    headers.set("x-partykit-room",id);
+    if (socket) headers.set("Upgrade","websocket");
+    return stub.fetch("https://room/"+action,{method,headers,redirect:"manual",body:method==="POST"?req.body:undefined});
+  };
+  if (pub && method==="GET") {
+    if (!await env.FILES.head("drafts/"+id)) return reply("Not published.",404);
+    return forward("published"+(pub[2]?"/"+pub[2]:""),{"X-Owner":await owner(req,env)?"yes":"no"});
+  }
+  if (["state","edit","presence"].includes(op)) {
+    if (method!==(op==="state"?"GET":"POST")) return reply("Method not allowed.",405);
+    if (!/^Bearer [a-f0-9-]{36}$/.test(req.headers.get("Authorization") || "") || !await env.FILES.head("drafts/"+id)) return reply("Room token required.",401);
+    return forward(op,{Authorization:req.headers.get("Authorization")!});
+  }
+  if (!await owner(req,env)) return method==="GET" && !op && !pub ? redirect("/auth/login?next="+encodeURIComponent(p)) : reply("Not found.",404);
+  if ((socket || method==="POST") && req.headers.get("Origin")!==url.origin) return reply("Wrong origin.",403);
+  if (p==="/live") {
+    if (method==="POST") {
+      let title=url.searchParams.get("name");
+      if (req.body && req.headers.get("Content-Length")!=="0") {
+        const n=Number(req.headers.get("Content-Length"));
+        if (!n || n>2048 || !req.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")) return reply("Expected a short draft title.",400);
+        title=new URLSearchParams(await req.text()).get("name") ?? title;
+      }
+      const key=crypto.randomUUID(), name=(title || "Untitled draft").trim();
+      if (!name || name.length>80 || /[\x00-\x1f\x7f]/.test(name)) return reply("Invalid draft title.",400);
+      await env.FILES.put("drafts/"+key,"",{customMetadata:{name:encodeURIComponent(name)}});
+      return redirect("/live/"+key);
+    }
+    if (method!=="GET") return reply("Method not allowed.",405);
+    const list=await env.FILES.list({prefix:"drafts/",limit:100,include:["customMetadata"],cursor:url.searchParams.get("cursor")||undefined});
+    return page("Live drafts",'<form method="post"><label>Draft title <input name="name" maxlength="80" required></label> <button>Create live draft</button></form><ul>'+list.objects.map(o=>'<li><a href="/live/'+esc(o.key.slice(7))+'">'+esc(decodeURIComponent(o.customMetadata?.name ?? "Draft"))+' · '+esc(o.key.slice(7,15))+'</a></li>').join("")+'</ul>'+(list.truncated?'<a href="?cursor='+encodeURIComponent(list.cursor)+'">More drafts</a>':''));
+  }
+  if (!m) return reply("Not found.",404);
+  const obj=await env.FILES.head("drafts/"+id);
+  if (!obj) return reply("Draft not found.",404);
+  if (op==="sync" && socket && method==="GET") return forward(op,{"X-Session-End":getCookie(req,"session")!.split(".")[0]});
+  if ((["render","versions"].includes(op) && method==="GET") || (["token","publish"].includes(op) && method==="POST")) return forward(op,{"X-Draft-Name":obj.customMetadata?.name ?? "Draft"});
+  if (op || method!=="GET") return reply("Method not allowed.",405);
+  const res=page(decodeURIComponent(obj.customMetadata?.name ?? "Draft"),workspace(id));
+  res.headers.set("Content-Security-Policy",res.headers.get("Content-Security-Policy")+"; script-src 'self'; connect-src 'self' "+url.origin.replace(/^http/,"ws"));
+  return res;
+}
+export default {async fetch(req: Request,env: Env) {
+  try {return await handle(req,env);} catch {return reply("Live workspace unavailable. Try again.",503);}
+}};

@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [
+      "node",
+      "@cloudflare/workers-types/2023-07-01"
+    ],
+    "lib": [
+      "ES2022"
+    ]
+  },
+  "include": [
+    "*.mts",
+    "*.test.ts",
+    "vite.config.ts",
+    "cloudflare.config.ts",
+    "env.d.ts"
+  ]
+}

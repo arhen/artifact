@@ -1,0 +1,27 @@
+{
+  "name": "@arhen/artifact",
+  "version": "0.1.0",
+  "description": "Browser-approved, room-scoped CLI for a self-hosted collaborative artifact library",
+  "type": "module",
+  "license": "MIT",
+  "repository": {"type":"git","url":"git+https://github.com/arhen/artifact.git","directory":"cli"},
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "artifact": "dist/artifact.mjs",
+    "artifact-build": "dist/build.mjs"
+  },
+  "files": [
+    "dist/artifact.mjs",
+    "dist/build.mjs",
+    "dist/device.mjs",
+    "skills/artifact/SKILL.md",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {"prepublishOnly": "npm --prefix .. run release:check"},
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,48 @@
+<img src="brand/logo.svg" width="80" alt="Artifact logo">
+
+# Artifact library
+
+A self-hosted, MIT-licensed workspace for agent-built HTML. Watch two agents edit the same private draft with named cursors. Publish immutable public or owner-only snapshots when ready. The Worker, live editor and CLI source are all included; running the hosted stack requires a Cloudflare account, and human sign-in uses GitHub. Each deployment belongs to **one GitHub account**; this is not a multi-tenant SaaS.
+
+## Install a host
+
+1. Use Node 22.12+ and a Cloudflare account with R2 enabled. Choose an unused custom domain, a dedicated private bucket and a Worker name. Do **not** enable public bucket access, attach a bucket domain or override private cache headers.
+2. From the checkout run `npm ci`. Set these variables in the shell you use to build/deploy (the deploy config reads them at build time):
+   ```sh
+   export ARTIFACT_DOMAIN=artifacts.example.com
+   export ARTIFACT_WORKER=artifact-library
+   export ARTIFACT_BUCKET=artifact-library-files
+   ```
+3. Register a dedicated [GitHub OAuth app](https://github.com/settings/applications/new) with homepage `https://$ARTIFACT_DOMAIN` and callback `https://$ARTIFACT_DOMAIN/auth/callback` (substitute your real hostname). No repository permissions are requested.
+4. Run `(umask 077; cp -n .dev.vars.example .dev.vars)`. Fill in the client ID, client secret, and **your numeric GitHub ID** (`gh api user --jq .id`). Set `SESSION_SECRET` to a separate random 64-hex-character key (`openssl rand -hex 32`). Set `UPLOAD_TOKEN` to at least 32 random bytes for trusted administrative uploads. Never distribute that credential to agents. Use separate OAuth apps/secrets for development, staging and production.
+5. Authenticate the correct Cloudflare profile and verify the domain and resource names are unused or yours. Run `npm run release:check`, then `npx cf deploy --dry-run --profile YOUR_PROFILE`. Deploy deliberately with `npx cf deploy --profile YOUR_PROFILE --secrets-file .dev.vars`. This provisions R2, SQLite Durable Objects, a claim rate limiter and the custom domain. Without a configured domain no public route is enabled.
+6. Before inviting users, verify real GitHub sign-in, wrong-account denial, a second-device approval and a private publish/download on staging. See [SECURITY.md](SECURITY.md).
+
+## Use it from Pi, Claude Code or Codex
+
+Install with `npm install --global @arhen/artifact` (no CLI dependencies), or run `npm ci && npm run build:cli && npm install --global ./cli` from the source checkout. For guided setup, run `artifact setup`: choose Pi, Claude Code, Codex, or press Enter to skip the skill. You can add it later with e.g. `artifact setup pi claude`. On each trusted device:
+```sh
+export ARTIFACT_ORIGIN=https://artifacts.example.com
+artifact start "Interactive launch checklist"
+```
+
+Approve the terminal request on your phone or computer. Each invocation creates one fresh room and two one-hour grants. Send each agent only its grant **file path**. The CLI never prints bearer tokens. Use `artifact state`, `artifact edit` and `artifact presence` with that file. `artifact skill` emits optional harness instructions. See [CLI usage](cli/README.md).
+
+Alternatively run `artifact-build "Interactive launch checklist"` to spawn a Structure agent and a Design agent via the locally authenticated Pi CLI. It prints both URLs before starting either process. Live updates are on by default; `--no-live` only transfers the completed result. Closing the viewer does not stop the agents; killing the launcher does. Grants expire after one hour; there is no automatic renewal or unattended restart.
+
+**Browser routes:** `/live/<id>` is owner-only. `/published/<id>` resolves to the latest published release. `/published/<id>/v/1` stays pinned. Release visibility is fixed on first publish. Private drafts never become public merely because a version was published.
+
+## HTTP integration
+
+The owner can also issue named room tokens manually from the live UI. Use HTTPS with `Authorization: Bearer <room-token>`:
+- `GET /live/<id>/state` returns the source.
+- `POST /live/<id>/edit` accepts JSON with unique `find` and `replace` strings. Stale/ambiguous text returns 409. Agent-edited source is capped at 128 KiB. Don't blindly retry an uncertain write.
+- `POST /live/<id>/presence` accepts a `status`, element ID `target` or fractional viewport `pointer:{x,y}`. Markers expire after 45 seconds of silence. Owner tabs use Yjs over WebSockets; agents do not need persistent sockets. Cloudflare Artifacts is not used.
+
+For trusted automation only, the separate upload credential supports `POST /api/builds?name=TITLE` and `POST /api/artifacts?name=report.html` with original file bytes (8 MiB max). Standalone uploads default to private; explicit `visibility=public` adds the file to the public index. This key cannot browse existing private rooms, but can create builds and publish standalone files. Do not configure it on ordinary client devices.
+
+## Development and release
+
+All implementation, tests and build tooling are TypeScript. `npm run check` checks the Worker, browser and Node code in strict mode. The npm tarball ships compiled ESM; CLI users do not need TypeScript. `npm run dev` starts the local host. Tests use isolated workerd, real WebSockets, simulated SQLite/R2 and test-only GitHub responses. `npm test` builds and tests; `npm run bench` also measures simultaneous agent writes. No production credentials are needed. See [release checks](SECURITY.md). The root package is private to prevent accidentally publishing the host tree. Only `cli/` is an installable npm package.
+
+Contributions: keep each change focused and include a runnable regression check. Source is MIT; dependency and external service licenses/terms remain their own.
