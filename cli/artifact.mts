@@ -1,18 +1,29 @@
 #!/usr/bin/env node
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, readFile, writeFile, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rmdir, rm, unlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { origin, requestBuild, request, checked, loginDevice, logoutDevice, openDevice, parseFileUuid, parseRoomUuid, publishDevice, shareDevice, makePublicDevice, uploadDevice, type Build } from "./device.mjs";
 
 const skill=new URL("../skills/artifact/SKILL.md",import.meta.url);
-async function setup(targets: string[]) {
+const npmBin=process.platform==="win32"?"npm.cmd":"npm";
+const KNOWN_SKILL_SHA256=[
+  "c52373c0c95b768a8237fbc6e9b9caee6d6963942a58158c67bd681e90efc909",
+  "c92785c59b52fa4e8d9312ba7be9cb781c391aa939c26b550bd341c094dcde8d",
+];
+function skillRoots() {
   const home=homedir();
-  const roots=new Map([
+  return new Map([
     ["pi",process.env.PI_CODING_AGENT_DIR || join(home,".pi","agent")],
     ["claude",process.env.CLAUDE_CONFIG_DIR || join(home,".claude")],
     ["codex",join(home,".agents")]
   ]);
+}
+async function setup(targets: string[]) {
+  const roots=skillRoots();
   if(!targets.length){
     if(!process.stdin.isTTY || !process.stdout.isTTY){console.log("No skill installed. Use: artifact setup pi|claude|codex (one or more).");return;}
     const {createInterface}=await import("node:readline/promises");
@@ -31,6 +42,80 @@ async function setup(targets: string[]) {
   console.log("Reload your harness to discover the skill.");
 }
 
+async function removeSkills() {
+  let bundled: Buffer|null=null;
+  try {bundled=await readFile(skill);}
+  catch{}
+  const bundledHash=bundled===null?null:createHash("sha256").update(bundled).digest("hex");
+  for(const root of new Set(skillRoots().values())){
+    const sdir=join(root,"skills","artifact"),file=join(sdir,"SKILL.md");
+    let dd;
+    try {dd=await lstat(sdir);}
+    catch(e){
+      if(e instanceof Error && "code" in e && e.code==="ENOENT"){console.log("No skill:",file);continue;}
+      throw e;
+    }
+    if(dd.isSymbolicLink()){console.log("Kept symlink:",sdir);continue;}
+    if(!dd.isDirectory()){console.log("Kept non-directory:",sdir);continue;}
+    let st;
+    try {st=await lstat(file);}
+    catch(e){
+      if(e instanceof Error && "code" in e && e.code==="ENOENT"){console.log("No skill:",file);continue;}
+      throw e;
+    }
+    if(st.isSymbolicLink()){console.log("Kept symlink:",file);continue;}
+    if(!st.isFile()){console.log("Kept non-file:",file);continue;}
+    const hash=createHash("sha256").update(await readFile(file)).digest("hex");
+    if(hash!==bundledHash && !KNOWN_SKILL_SHA256.includes(hash)){console.log("Kept modified:",file);continue;}
+    await unlink(file);
+    console.log("Removed:",file);
+    try {await rmdir(sdir);}
+    catch(e){if(!(e instanceof Error && "code" in e && (e.code==="ENOENT" || e.code==="ENOTEMPTY" || e.code==="EEXIST")))throw e;}
+  }
+}
+async function globalTarget() {
+  const here=dirname(fileURLToPath(import.meta.url));
+  const root=basename(here)==="dist"?join(here,".."):here;
+  let name: unknown;
+  try {name=(JSON.parse(await readFile(join(root,"package.json"),"utf8")) as {name?:unknown}).name;}
+  catch{name=undefined;}
+  if(name!=="@arhen/artifact")throw Error("Could not locate this package; nothing removed. Remove the global package with: npm uninstall --global @arhen/artifact.");
+  let globalRoot: string;
+  try {globalRoot=execFileSync(npmBin,["root","-g"],{encoding:"utf8"}).trim();}
+  catch{throw Error("Could not find the global npm root; nothing removed. Remove the global package with: npm uninstall --global @arhen/artifact.");}
+  const expected=join(globalRoot,"@arhen","artifact");
+  let same=false;
+  try {same=await realpath(expected)===await realpath(root);}
+  catch{same=false;}
+  if(!same)throw Error("This command ("+root+") is not the global install ("+expected+"); nothing removed. Run uninstall from the global install, or remove it with: npm uninstall --global @arhen/artifact.");
+}
+async function uninstall(args: string[]) {
+  let remove=false,keep=false;
+  for(const a of args){
+    if(a==="--remove-skills")remove=true;
+    else if(a==="--keep-skills")keep=true;
+    else throw Error("See artifact --help.");
+  }
+  if(remove&&keep)throw Error("See artifact --help.");
+  let drop=remove;
+  if(!remove&&!keep){
+    if(process.stdin.isTTY && process.stdout.isTTY){
+      const {createInterface}=await import("node:readline/promises");
+      const rl=createInterface({input:process.stdin,output:process.stdout});
+      try{
+        const answer=(await rl.question("Also remove installed Artifact skills? [y/N]: ")).trim().toLowerCase();
+        drop=answer==="y" || answer==="yes";
+      }finally{rl.close();}
+    }
+  }
+  await globalTarget();
+  if(drop)await removeSkills();
+  else console.log("Kept skills.");
+  try {execFileSync(npmBin,["uninstall","--global","@arhen/artifact"],{stdio:"inherit"});}
+  catch{throw Error("Global removal failed; retry with: npm uninstall --global @arhen/artifact.");}
+  console.log("Removed global package @arhen/artifact.");
+  console.log("Kept credentials and artifacts in ~/.artifact-devices and ~/.artifact-grants.");
+}
 async function writeGrants(host: string,b: Build) {
   const root=join(homedir(),".artifact-grants");await mkdir(root,{mode:0o700,recursive:true});
   const dir=await mkdtemp(join(root,"room-"));
@@ -46,12 +131,13 @@ async function writeGrants(host: string,b: Build) {
 }
 
 function help() {
-  console.log("artifact login [device name] | logout | start TITLE [--public] | open WATCH_URL | publish WATCH_URL [--public] | upload FILE [--public] | share PRIVATE_URL [--expires-in HOURS|--no-expiry] | make-public PRIVATE_URL | state GRANT_FILE | edit GRANT_FILE < patch.json | presence GRANT_FILE < activity.json | setup [pi claude codex | none] | skill");
+  console.log("artifact login [device name] | logout | start TITLE [--public] | open WATCH_URL | publish WATCH_URL [--public] | upload FILE [--public] | share PRIVATE_URL [--expires-in HOURS|--no-expiry] | make-public PRIVATE_URL | state GRANT_FILE | edit GRANT_FILE < patch.json | presence GRANT_FILE < activity.json | setup [pi claude codex | none] | uninstall [--remove-skills|--keep-skills] | skill");
 }
 
 async function main() {
   const [command,...args]=process.argv.slice(2);
   if(command==="setup")return setup(args);
+  if(command==="uninstall")return uninstall(args);
   if(command==="skill"){process.stdout.write(await readFile(skill,"utf8"));return;}
   if (!command || command==="--help"){help();return;}
   const host=origin();
