@@ -14,14 +14,43 @@ Choose **pi**, **claude**, **codex**, or any combination. Press **Enter** for CL
 
 Setup copies `artifact/SKILL.md` into the selected user skills directory: `~/.pi/agent/skills` for Pi, `~/.claude/skills` for Claude Code, or `~/.agents/skills` for Codex. Pi and Claude respect `PI_CODING_AGENT_DIR` and `CLAUDE_CONFIG_DIR`, respectively. The Codex directory is shared: Pi and other compatible harnesses may discover it too. Existing files are never overwritten. To uninstall, remove the installed file printed by setup. To update, back up your edits, remove the old file and rerun setup. Reload your harness after installation.
 
-### Start a build
+### Choose a fixed file or a live room
+
+On an enrolled machine, upload a finished file directly. Neither command creates a draft:
+```sh
+artifact upload report.html           # fixed private URL
+artifact upload report.html --public  # fixed public URL
+```
+Uploading revised bytes (even under the same filename) creates a **new** fixed URL. Older URLs keep serving the original bytes. Only Live has a mutable draft.
+
+For your machine’s private file or snapshot:
+```sh
+artifact share "$PRIVATE_URL"         # secret preview link; expires in 24 hours
+artifact make-public "$PRIVATE_URL"   # move to Public; retire private URL and share links
+```
+Use `--expires-in HOURS` or `--no-expiry` on `share` to change the lifetime. Share only the returned link with the intended recipient. It allows preview, not a download endpoint. Web equivalents: **Private → Share preview** and **Move to Public**.
+
+### Start a live build
 
 ```sh
 export ARTIFACT_ORIGIN=https://artifacts.example.com
 artifact start "Launch checklist"
 ```
 
-On your phone or laptop, open the printed link, sign in to **your own** host with GitHub and confirm the terminal code. The CLI then prints two URLs and two **grant file paths**, not bearer tokens. Do not redirect the approval link/code into a public log. No global sign-in, editor plugin, or master upload token is required. Each request needs a fresh approval; another terminal gets a different room.
+On a personal machine, run `artifact login` once first. Open the printed link on your own host, sign in as its GitHub owner, and confirm the code. This enrolls the machine for 90 days. Both `artifact start` and `artifact-build` then create new private live rooms immediately. If you skip login, each build uses one-time approval instead.
+
+`artifact start` prints the watch/release URLs and two **grant file paths**, not bearer tokens. Agents edit the live draft with those grants. To continue an existing machine-created room, use `artifact open "$WATCH_URL"` to issue fresh one-hour grants **for the same room**.
+
+### Publish from an enrolled machine
+
+```sh
+artifact publish "$WATCH_URL"             # private snapshot
+artifact publish "$OTHER_WATCH_URL" --public  # public snapshot
+```
+
+Publication is explicit, with no additional browser approval. The first release fixes that room's visibility; pass `--public` for each release of a public artifact. Continue editing the live draft, then publish another version. Older versions never change. Enrollment does not let a machine open or publish unrelated rooms, including rooms created by an earlier one-shot approval.
+
+A fixed standalone upload has no watch URL and needs no publish step. Use `artifact logout` to revoke this machine's credential, or revoke it remotely under **Private → Devices**. This stops new builds, grant renewals and machine publications; existing one-hour room grants can still edit until they expire. CLI enrollment does not sign a browser in. A browser still needs the configured owner’s GitHub session for private files and live rooms. Public files and valid read-only share links remain independently accessible. Keep `~/.artifact-devices/` private. Processes running as your OS user can act as the machine. Never share the device credential, enrollment code or browser session with agents on other machines.
 
 ```sh
 artifact state "$GRANT_FILE"

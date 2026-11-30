@@ -127,7 +127,7 @@ test("owner-managed private share links",async t=>{
   // Library rows link to the share UI; the share UI needs both expiry modes plus never.
   const lib = await (await request("/private",{headers:{Cookie:session()}})).text();
   assert.match(lib,new RegExp(a+"/shares"));
-  assert.match(lib,/>Share</);
+  assert.match(lib,/>Share preview</);assert.match(lib,/>Move to Public</);
   const pubLib = await (await request("/public")).text();
   assert.doesNotMatch(pubLib,/\/shares/);
   const manage = await request(a+"/shares",{headers:{Cookie:session()}});
@@ -172,7 +172,7 @@ test("owner-managed private share links",async t=>{
   assert.doesNotMatch(preview.headers.get("Content-Security-Policy")!,/allow-same-origin/);
   noStore(preview);
   const download = await request("/s/"+token+"/download");
-  assert.match(download.headers.get("Content-Disposition")!,/^attachment/);
+  assert.equal(download.status,404);
   noStore(download);
   assert.equal((await request(a)).status,303);
   assert.match(await (await request(a+"/preview",{headers:{Cookie:session()}})).text(),/Alpha/);
@@ -194,19 +194,8 @@ test("owner-managed private share links",async t=>{
   // Exact object binding: the link serves only its own file.
   assert.doesNotMatch(await (await request("/s/"+token+"/preview")).text(),/Beta/);
 
-  // Unknown types redirect to download, like direct file URLs.
   const c = await upload("blob.bin","private","binary-bytes");
-  const createdBin = await form(c+"/shares","mode=never");
-  const binToken = (await createdBin.text()).match(/\/s\/([0-9a-f]{64})/)?.[1];
-  assert.ok(binToken);
-  const binLanding = await request("/s/"+binToken);
-  assert.equal(binLanding.status,303);
-  assert.equal(binLanding.headers.get("Location"),"/s/"+binToken+"/download");
-  noStore(binLanding);
-  const binDl = await request("/s/"+binToken+"/download");
-  assert.equal(await binDl.text(),"binary-bytes");
-  assert.match(binDl.headers.get("Content-Security-Policy")!,/sandbox/);
-  await form("/shares/"+createHash("sha256").update(binToken).digest("hex")+"/revoke","");
+  assert.equal((await form(c+"/shares","mode=never")).status,415);
 
   // Public files do not need shares: no share record can point at one.
   assert.ok(![...store.keys()].some(k=>k.startsWith("shares/") && store.get(k)!.customMetadata.target === pub));
@@ -281,7 +270,15 @@ test("owner-managed private share links",async t=>{
   const plainEnv = {...env,PUBLIC_ORIGIN:"https://selfhost.example"};
   const plainReq = (path:string,opts:RequestInit={})=>worker.fetch(new Request(new URL(path,"https://selfhost.example"),opts),plainEnv);
   assert.equal((await plainReq(a+"/shares",{headers:{Cookie:session()}})).status,200);
-  assert.match(await (await plainReq("/private",{headers:{Cookie:session()}})).text(),/>Share</);
+  assert.match(await (await plainReq("/private",{headers:{Cookie:session()}})).text(),/>Share preview</);
   assert.equal(await (await plainReq("/s/"+keepToken)).text(),invalidBody);
   assert.equal(await (await plainReq("/s/"+ttlToken+"/preview")).text(),"<h1>Beta</h1>");
+  assert.equal((await form(b+"/make-public","",{Cookie:""})).status,403);
+  assert.equal((await form(b+"/make-public","",{Origin:"https://else.invalid"})).status,403);
+  const moved=await form(b+"/make-public","");
+  assert.equal(moved.status,303);
+  const publicPath=moved.headers.get("Location");assert.equal(publicPath,b.replace("/private/","/public/"));
+  assert.equal(await (await request(publicPath+"/preview")).text(),"<h1>Beta</h1>");
+  assert.equal((await request(b+"/preview",{headers:{Cookie:session()}})).status,404);
+  assert.equal((await request("/s/"+ttlToken+"/preview")).status,404);
 });

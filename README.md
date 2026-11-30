@@ -23,16 +23,19 @@ A self-hosted, MIT-licensed workspace for agent-built HTML. Watch two agents edi
 Install with `npm install --global @arhen/artifact` (no CLI dependencies), or run `npm ci && npm run build:cli && npm install --global ./cli` from the source checkout. For guided setup, run `artifact setup`: choose Pi, Claude Code, Codex, or press Enter to skip the skill. You can add it later with e.g. `artifact setup pi claude`. On each trusted device:
 ```sh
 export ARTIFACT_ORIGIN=https://artifacts.example.com
-artifact start "Interactive launch checklist"
+artifact login                   # once per trusted machine and host
+artifact upload report.html            # finished file → fixed private URL
+artifact upload report.html --public   # finished file → fixed public URL
+artifact start "Interactive launch checklist"  # mutable live room
 ```
 
-Approve the terminal request on your phone or computer. Each invocation creates one fresh room and two one-hour grants. Send each agent only its grant **file path**. The CLI never prints bearer tokens. Use `artifact state`, `artifact edit` and `artifact presence` with that file. `artifact skill` emits optional harness instructions. See [CLI usage](cli/README.md).
+Sign in as the configured GitHub owner to approve the machine once. For 90 days it can create live rooms without per-build approval, reopen its own rooms with `artifact open <watch-url>`, and explicitly publish them with `artifact publish <watch-url>` (private) or `--public`. Finished uploads never enter a draft state: uploading a correction gives a new URL and leaves the original intact. Without machine login, `artifact start` still offers one-time approval. Each start creates one fresh room and two one-hour edit grants. Send each agent only its grant **file path**. The CLI never prints bearer tokens. Use `artifact state`, `artifact edit` and `artifact presence` with that file. `artifact skill` emits optional harness instructions. See [CLI usage](cli/README.md).
 
 Alternatively run `artifact-build "Interactive launch checklist"` to spawn a Structure agent and a Design agent via the locally authenticated Pi CLI. It prints both URLs before starting either process. Live updates are on by default; `--no-live` only transfers the completed result. Closing the viewer does not stop the agents; killing the launcher does. Grants expire after one hour; there is no automatic renewal or unattended restart.
 
 **Browser routes:** The hosted homepage points to `/public` and `/private`; other installations keep their public index at `/`. On every host, an artifact owns its presentation: live views and published snapshots display the author's source in a sandbox without library styles. On artifact.arhen.dev only, a slim “Back to Artifact” link sits above that sandbox. Other installations keep their full-window viewer. `/live/<id>` watches the private draft. Open `/live/<id>/workbench` from the drafts list to edit, invite agents or publish. `/published/<id>` resolves to the latest published release. `/published/<id>/v/1` stays pinned. Release visibility is fixed on first publish. Private drafts never become public merely because a version was published.
 
-**Private sharing:** Only the configured GitHub owner can open the private library. To let someone read a single private file or snapshot, choose **Private → Share**, set a duration, an expiry date with its UTC offset, or **Never expires**, then copy the new link. Anyone holding that link can view and download that file without signing in. Revoke it on the same Share page. Revocation and expiry stop future reads, not copies already downloaded.
+**Private sharing:** Only the configured GitHub owner can open the private library. Choose **Share preview** in Private, or run `artifact share <private-url>` on the machine that created the item. Anyone with that unlisted link can preview just that file without GitHub sign-in. There is no share download endpoint; viewers can still save displayed content. The CLI defaults to 24 hours; the web also accepts an exact expiry date. Revoke a link on its Share page. To list the file for everyone instead, choose **Move to Public** or run `artifact make-public <private-url>`. The bytes stay unchanged. Its old private URL and all its preview links stop working. Moving one live snapshot does not expose its live room or other versions.
 
 **Live collaboration:** Watchers see agent names at reported pointers or element targets as edits arrive. The workbench also shows source carets. Agents that only send status have an activity label, not a simulated mouse. Canvas updates follow edits sent by the agent; unsubmitted text or mouse movements are not observable. Publishing saves only the artifact, never collaboration overlays.
 
@@ -43,7 +46,7 @@ The owner can also issue named room tokens manually from the live UI. Use HTTPS 
 - `POST /live/<id>/edit` accepts JSON with unique `find` and `replace` strings. Stale/ambiguous text returns 409. Agent-edited source is capped at 128 KiB. Don't blindly retry an uncertain write.
 - `POST /live/<id>/presence` accepts a `status`, element ID `target` or fractional viewport `pointer:{x,y}`. Markers expire after 45 seconds of silence. Owner tabs use Yjs over WebSockets; agents do not need persistent sockets. Cloudflare Artifacts is not used.
 
-For trusted automation only, the separate upload credential supports `POST /api/builds?name=TITLE` and `POST /api/artifacts?name=report.html` with original file bytes (8 MiB max). Standalone uploads default to private; explicit `visibility=public` adds the file to the public index. This key cannot browse existing private rooms, but can create builds and publish standalone files. Do not configure it on ordinary client devices.
+Enrolled devices may create fixed files with `artifact upload`. For trusted administrative automation, the separate upload credential also supports `POST /api/builds?name=TITLE` and `POST /api/artifacts?name=report.html` with original file bytes (8 MiB max). Standalone uploads default to private; explicit `visibility=public` adds the file to the public index. This key cannot browse existing private rooms, but can create builds and publish standalone files. Do not configure it on ordinary client devices.
 
 ## Development and release
 

@@ -46,21 +46,15 @@ async function issueRoomGrants(roomId: string,env: Env) {
 }
 
 async function createBuild(name: string,env: Env,deviceDigest?: string) {
-  const id=crypto.randomUUID(),room="/live/"+id,stub=env.ROOMS.get(env.ROOMS.idFromName(id));
-  const agents=await Promise.all(["Structure","Design"].map(async name=>{
-    const r=await stub.fetch("https://room/token",{method:"POST",headers:{"x-partykit-room":id},body:JSON.stringify({name})});
-    if (!r.ok) throw Error("Could not issue room token");
-    return {name,...await r.json<{token:string;expires:number}>()};
-  }));
-  await env.FILES.put("drafts/"+id,"",{customMetadata:deviceDigest ? {name:encodeURIComponent(name),device:deviceDigest} : {name:encodeURIComponent(name)}});
-  return reply(JSON.stringify({room,published:"/published/"+id,agents}),201,{"Content-Type":"application/json",Location:room});
+  const id=crypto.randomUUID(), result=await issueRoomGrants(id,env);
+  await env.FILES.put("drafts/"+id,"",{customMetadata:{name:encodeURIComponent(name),...(deviceDigest?{device:deviceDigest}:{})}});
+  return result;
 }
 
 async function devicesPage(req: Request,env: Env,url: URL) {
   if (!await owner(req,env)) return redirect("/auth/login?next="+encodeURIComponent(url.pathname));
   const db = env.APPROVALS.get(env.APPROVALS.idFromName("device-approvals"));
-  let list: { id: string; name: string; created: number; expires: number; revoked: number }[] = [];
-  try { list = await db.deviceList(); } catch { list = []; }
+  const list=await db.deviceList();
   const now = Date.now();
   const rows = list.map(d=>{
     const sid = String(d.id);
@@ -83,10 +77,8 @@ async function handle(req: Request,env: Env) {
     if (method!=="POST") return reply("Method not allowed.",405);
     const m = req.headers.get("Authorization")?.match(/^Bearer (ad1_[0-9a-f]{64})$/)?.[1];
     if (!m) return reply("Device sign-in required.",401);
-    try {
-      const db = env.APPROVALS.get(env.APPROVALS.idFromName("device-approvals"));
-      await db.deviceRevoke(await hash(m));
-    } catch { /* idempotent: still succeed */ }
+    const db=env.APPROVALS.get(env.APPROVALS.idFromName("device-approvals"));
+    await db.deviceRevoke(await hash(m));
     return reply(JSON.stringify({ok:true}),200,{"Content-Type":"application/json"});
   }
   if (p==="/private/devices") {
@@ -98,9 +90,7 @@ async function handle(req: Request,env: Env) {
     if (method!=="POST") return reply("Method not allowed.",405);
     if (!await owner(req,env) || req.headers.get("Origin")!==url.origin) return reply("Not permitted.",403);
     const db = env.APPROVALS.get(env.APPROVALS.idFromName("device-approvals"));
-    let ok = false;
-    try { ok = await db.deviceRevoke(rvk[1]); } catch { ok = false; }
-    if (!ok) return reply("Not found.",404);
+    if (!await db.deviceRevoke(rvk[1])) return reply("Not found.",404);
     return redirect("/private/devices");
   }
   if (p==="/api/builds") {

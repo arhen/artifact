@@ -79,13 +79,8 @@ export async function deviceBearer(req: Request, env: Env) {
   if (!m) return null;
   if (!configuredOwner(env) || !env.PUBLIC_ORIGIN) return null;
   const id = await hash(m);
-  try {
-    const ns = env.APPROVALS as unknown as { get(id: unknown): { deviceCheck(id: string): Promise<{ id: string; name: string; created: number; expires: number; revoked: number; owner: string; origin: string } | null> }; idFromName(name: string): unknown };
-    const rec = await ns.get(ns.idFromName("device-approvals")).deviceCheck(id);
-    if (!rec || rec.revoked || !(rec.expires > Date.now())) return null;
-    if (rec.owner !== env.OWNER_GITHUB_ID || rec.origin !== env.PUBLIC_ORIGIN) return null;
-    return { token: m, id, record: rec };
-  } catch { return null; }
+  const rec=await env.APPROVALS.get(env.APPROVALS.idFromName("device-approvals")).deviceCheck(id);
+  return rec && rec.owner===env.OWNER_GITHUB_ID && rec.origin===env.PUBLIC_ORIGIN ? {id} : null;
 }
 export async function uploader(req: Request,env: Env) {
   const token=req.headers.get("Authorization")?.match(/^Bearer (\S+)$/)?.[1];
@@ -130,6 +125,37 @@ async function serve(req: Request, env: Env) {
     if (req.method !== "GET") return reply("Method not allowed.",405);
     return shareServe(sread[1],sread[2],env);
   }
+  const fileAction=new RegExp("^/api/device/files/("+uuid+")/(share|make-public)$").exec(p);
+  const move=new RegExp("^/private/("+uuid+")/make-public$").exec(p);
+  if(fileAction || move){
+    if(req.method!=="POST")return reply("Method not allowed.",405);
+    const id=(fileAction || move)![1],key="private/"+id;
+    let device:string|undefined;
+    if(fileAction){
+      const dev=await deviceBearer(req,env);
+      if(!dev)return reply("Device sign-in required.",401);
+      device=dev.id;
+      if(!(await env.CLAIM_LIMIT.limit({key:"device-files:"+device})).success)return reply("Slow down.",429);
+    }else if(!await owner(req,env) || req.headers.get("Origin")!==url.origin)return reply("Not permitted.",403);
+    const sharing=fileAction?.[2]==="share";
+    const obj=sharing ? await env.FILES.head(key) : await env.FILES.get(key);
+    if(!obj || (device && obj.customMetadata?.device!==device))return reply("Not found.",404);
+    if(sharing){
+      if(!previewType(obj))return reply("This file type cannot be previewed.",415);
+      const raw=await smallBody(req);
+      let hours:unknown;
+      try{hours=JSON.parse(raw ?? "").hours;}catch{return reply("Expected a share duration.",400);}
+      if(hours!==null && (typeof hours!=="number" || !Number.isInteger(hours) || hours<1 || hours>87600))return reply("Invalid share duration.",400);
+      const expires=hours===null ? null : Date.now()+hours*3600000;
+      const token=await issueShare(env,key,expires);
+      return reply(JSON.stringify({url:url.origin+"/s/"+token,expires}),201,{"Content-Type":"application/json"});
+    }
+    const target="public/"+id;
+    // Both keys identify the same immutable bytes; retrying an interrupted copy cannot create a second edition.
+    await env.FILES.put(target,(obj as R2ObjectBody).body,{customMetadata:{name:obj.customMetadata?.name ?? id}});
+    await env.FILES.delete(key);
+    return move ? redirect("/"+target) : reply(JSON.stringify({url:url.origin+"/"+target}),200,{"Content-Type":"application/json"});
+  }
   const mng = shareManage.exec(p);
   if (mng) {
     if (req.method === "GET") return sharePage(req,env,url,mng[1]);
@@ -158,7 +184,7 @@ async function serve(req: Request, env: Env) {
   if (library) {
     const cursor = url.searchParams.get("cursor") || undefined;
     const list = await env.FILES.list({prefix:scope+"/",limit:100,cursor,include:["customMetadata"]});
-    const rows = list.objects.map(o=>{const label=esc(decodeURIComponent(o.customMetadata?.name ?? o.key));const share=scope==="private"?` · <a href="/${esc(o.key)}/shares">Share</a>` : "";return `<li><a href="/${esc(o.key)}">${label}</a><small><time>${o.uploaded.toISOString().slice(0,10)}</time> · <a href="/${esc(o.key)}/download" aria-label="Download ${label}">Download</a>${share}</small></li>`;}).join("");
+    const rows = list.objects.map(o=>{const label=esc(decodeURIComponent(o.customMetadata?.name ?? o.key));const share=scope==="private"?` · <a href="/${esc(o.key)}/shares">Share preview</a> · <a href="/${esc(o.key)}/shares#move">Move to Public</a>` : "";return `<li><a href="/${esc(o.key)}">${label}</a><small><time>${o.uploaded.toISOString().slice(0,10)}</time> · <a href="/${esc(o.key)}/download" aria-label="Download ${label}">Download</a>${share}</small></li>`;}).join("");
     if (hosted) {
       const publicShelf = scope === "public", title = publicShelf ? "Public library" : "Private library";
       const heading = publicShelf ? '<p class="meta">Anyone may read these files.</p>' : '<p class="meta">Owner-only library · Share individual files by link.</p>';
@@ -226,20 +252,22 @@ async function shareRecord(env: Env, token: string) {
 async function shareServe(token: string, mode: string | undefined, env: Env) {
   const sh = await shareRecord(env,token);
   if (!sh) return shareDeny();
-  if (mode) {
-    const obj = await env.FILES.get(sh.target);
-    if (!obj || !("body" in obj)) return shareDeny();
-    const name = decodeURIComponent(obj.customMetadata?.name ?? sh.target);
-    const type = mime.get(name.split(".").pop()!.toLowerCase());
-    const download = mode === "/download" || !type;
-    return reply((obj as R2ObjectBody).body as BodyInit,200,{"Content-Type":download ? "application/octet-stream" : type+(type.startsWith("text/") ? "; charset=utf-8" : ""),"Content-Disposition":download ? "attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,c=>"%"+c.charCodeAt(0).toString(16)) : "inline","Content-Security-Policy":sandbox});
-  }
-  const obj = await env.FILES.head(sh.target);
-  if (!obj) return shareDeny();
-  const name = decodeURIComponent(obj.customMetadata?.name ?? sh.target);
-  const type = mime.get(name.split(".").pop()!.toLowerCase());
-  if (!type) return redirect("/s/"+token+"/download");
-  return viewer(name,"/s/"+token+"/preview",isArchive(env));
+  if(mode==="/download")return shareDeny();
+  const obj=mode ? await env.FILES.get(sh.target) : await env.FILES.head(sh.target);
+  if(!obj)return shareDeny();
+  const type=previewType(obj);
+  if(!type)return shareDeny();
+  const name=decodeURIComponent(obj.customMetadata?.name ?? sh.target);
+  return mode ? reply((obj as R2ObjectBody).body,200,{"Content-Type":type+(type.startsWith("text/") ? "; charset=utf-8" : ""),"Content-Disposition":"inline","Content-Security-Policy":sandbox})
+    : viewer(name,"/s/"+token+"/preview",isArchive(env));
+}
+function previewType(obj:R2Object){
+  return mime.get(decodeURIComponent(obj.customMetadata?.name ?? "").split(".").pop()!.toLowerCase());
+}
+async function issueShare(env:Env,key:string,exp:number|null){
+  const token=hex(crypto.getRandomValues(new Uint8Array(32)).buffer);
+  await env.FILES.put("shares/"+await hash(token),"",{customMetadata:{target:key,exp:exp===null?"":String(exp),created:String(Date.now())}});
+  return token;
 }
 async function sharesFor(env: Env, target: string, cursor?: string) {
   const list = await env.FILES.list({prefix:"shares/",limit:100,cursor:cursor || undefined,include:["customMetadata"]});
@@ -266,7 +294,7 @@ async function sharePage(req: Request, env: Env, url: URL, id: string, opts: { t
   const radio = (v: string) => `name="mode" value="${v}"${mode === v ? " checked" : ""}`;
   const {shares,next} = await sharesFor(env,key,url.searchParams.get("cursor") || undefined);
   const rows = shares.map(s=>`<li><code>${s.id.slice(0,12)}…</code> · created ${esc(new Date(s.created).toISOString())} · expires ${s.exp ? esc(new Date(s.exp).toISOString()) : "never"} <form method="post" action="/shares/${s.id}/revoke"><button>Revoke</button></form></li>`).join("");
-  const body = `<p>Anyone with a link can read this file. Links never modify the file and stop working when expired or revoked.</p>`
+  const body = `<p>Anyone with a link can preview this file without signing in. Links stop working when expired, revoked, or moved to Public. A viewer can still save what their browser displays.</p>`
     +(opts.token ? `<p><strong>New link (copy now \u2014 it will not be shown again):</strong> <a href="${esc(url.origin+"/s/"+opts.token)}">${esc(url.origin+"/s/"+opts.token)}</a></p>` : "")
     +(opts.error ? `<p><strong>Could not create a link:</strong> ${esc(opts.error)}</p>` : "")
     +`<form method="post" action="/${esc(key)}/shares"><fieldset><legend>New link</legend>`
@@ -275,30 +303,36 @@ async function sharePage(req: Request, env: Env, url: URL, id: string, opts: { t
     +`<label><input type="radio" ${radio("at")}> Expires on a date</label><input aria-label="Expiry date and time" type="datetime-local" name="at" value="${esc(form?.get("at") ?? "")}"> <select aria-label="UTC offset" name="tz">${tzOptions(form?.get("tz") ?? "Z")}</select>`
     +`<div><button>Create link</button></div></fieldset></form>`
     +`<h2>Active links</h2>`+(rows ? `<ul>${rows}</ul>` : `<p>No active links.</p>`)+(next ? `<a href="?cursor=${encodeURIComponent(next)}">More links</a>` : "")
+    +`<section id="move"><h2>Move to Public</h2><p>Anyone will be able to find this file in Public. The private URL and all its preview links will stop working.</p><form method="post" action="/${esc(key)}/make-public"><button>Move to Public</button></form></section>`
     +`<p><a href="/${esc(key)}">Back to file</a> · <a href="/private">Private library</a></p>`;
   const res=page("Share "+name,body,isArchive(env) ? "private" : undefined);
   res.headers.set("Referrer-Policy","no-referrer");
   return res;
 }
+async function smallBody(req:Request){
+  const reader=req.body?.getReader();
+  if(!reader)return null;
+  const chunks=[];let size=0;
+  for(;;){const {done,value}=await reader.read();if(done)break;
+    if((size+=value.byteLength)>2048){await reader.cancel();return null;}
+    chunks.push(value);
+  }
+  return new Blob(chunks).text();
+}
 async function shareCreate(req: Request, env: Env, url: URL, id: string) {
   if (!await owner(req,env) || req.headers.get("Origin") !== url.origin) return reply("Not permitted.",403);
   const key = "private/"+id;
-  if (!await env.FILES.head(key)) return reply("Not found.",404);
+  const obj=await env.FILES.head(key);
+  if (!obj) return reply("Not found.",404);
+  if (!previewType(obj)) return reply("This file type cannot be previewed.",415);
   if (!req.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")) return reply("Expected a share form.",400);
-  const reader=req.body?.getReader();
-  if(!reader)return reply("Expected a share form.",400);
-  const chunks=[];let size=0;
-  for(;;){const {done,value}=await reader.read();if(done)break;
-    if((size+=value.byteLength)>2048){await reader.cancel();return reply("Expected a share form.",400);}
-    chunks.push(value);
-  }
-  const raw=await new Blob(chunks).text();
+  const raw=await smallBody(req);
+  if(raw===null)return reply("Expected a share form.",400);
   const form = new URLSearchParams(raw);
   const now = Date.now();
   const parsed = shareExpiry(form,now);
   if ("error" in parsed) { const res = await sharePage(req,env,url,id,{error:parsed.error,form}); return new Response(res.body,{status:400,headers:res.headers}); }
-  const token = hex(crypto.getRandomValues(new Uint8Array(32)).buffer as ArrayBuffer);
-  await env.FILES.put("shares/"+await hash(token),"",{customMetadata:{target:key,exp:parsed.exp ? String(parsed.exp) : "",created:String(now)}});
+  const token=await issueShare(env,key,parsed.exp);
   return sharePage(req,env,url,id,{token,form});
 }
 export { owner, page, viewer, reply, redirect, esc, sandbox, uuid, hash, getCookie };

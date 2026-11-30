@@ -76,15 +76,16 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
   assert.equal((await (await req(room+"/state","GET",a)).json() as {source:string}).source,next);
   assert.equal((await (await req(room+"/versions","GET",human)).json() as unknown[]).length,2);
 
+  const api=(await mf.ready).origin;
+  function cli(args:string[],input?:string) {
+    const env:NodeJS.ProcessEnv={...process.env,HOME:dir,ARTIFACT_ORIGIN:api};delete env.ARTIFACT_UPLOAD_TOKEN;
+    const child=spawn(process.execPath,["cli/dist/artifact.mjs",...args],{env,stdio:"pipe",timeout:20000});
+    let out="",err="";child.stdout.on("data",s=>out+=s);child.stderr.on("data",s=>err+=s);
+    child.stdin.end(input);const done=new Promise(resolve=>child.once("close",resolve));
+    return {child,done,out:()=>out,err:()=>err};
+  }
+
   await t.test("an ordinary CLI needs owner approval and stores only room-scoped grants",async ()=>{
-    const api=(await mf.ready).origin;
-    function cli(args:string[],input?:string) {
-      const env:NodeJS.ProcessEnv={...process.env,HOME:dir,ARTIFACT_ORIGIN:api};delete env.ARTIFACT_UPLOAD_TOKEN;
-      const child=spawn(process.execPath,["cli/dist/artifact.mjs",...args],{env,stdio:"pipe"});
-      let out="",err="";child.stdout.on("data",s=>out+=s);child.stderr.on("data",s=>err+=s);
-      child.stdin.end(input);const done=new Promise(resolve=>child.once("close",resolve));
-      return {child,done,out:()=>out,err:()=>err};
-    }
     const c=cli(["start","Browser approval"]);
     try{
       for(let i=0;i<100 && !c.err().includes("Terminal code:");i++)await delay(25);
@@ -110,6 +111,87 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
       assert.equal((await req(new URL(result.published).pathname)).status,404);
     }finally{if(c.child.exitCode===null)c.child.kill();await c.done;}
   });
+  await t.test("one device sign-in creates and reopens live drafts and publishes without reapproval",async ()=>{
+    const login=cli(["login","Fixture machine"]);
+    try{
+      for(let i=0;i<120 && !login.err().includes("Terminal code:");i++)await delay(25);
+      const path=new URL(login.err().match(/https?:\/\/\S+\/approve-device\/\S+/)![0]).pathname;
+      const code=login.err().match(/Terminal code: ([A-Fa-f0-9]{8})/)![1];
+      assert.equal((await req(path)).status,303);
+      const consent=await (await req(path,"GET",human)).text();
+      assert.match(consent,/public/i);assert.match(consent,/publish/i);
+      const submit=(headers:Record<string,string>,value:string)=>mf.dispatchFetch(origin+path,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded",...headers},body:"code="+value,redirect:"manual"});
+      assert.equal((await submit({Origin:origin},code)).status,403);
+      assert.equal((await submit({...human,Origin:"https://else.invalid"},code)).status,403);
+      assert.equal((await submit(human,"wrong")).status,403);
+      assert.equal((await submit(human,code)).status,200);
+      assert.equal(await login.done,0,login.err());
+    }finally{if(login.child.exitCode===null)login.child.kill();await login.done;}
+    const run=async(args:string[],input?:string)=>{
+      const c=cli(args,input);assert.equal(await c.done,0,c.err());assert.doesNotMatch(c.err(),/Terminal code:/);
+      assert.doesNotMatch(c.out()+c.err(),/ad1_[0-9a-f]{64}/);
+      return c.out();
+    };
+    const draftList=async()=>(await req("/live","GET",human)).text();
+    const previous=await draftList();
+    const file=join(dir,"Fixed report.html");
+    for(const visibility of ["private","public"]){
+      const flags=visibility==="public"?["--public"]:[];
+      const upload=async(text:string)=>{
+        await writeFile(file,text);
+        const output=await run(["upload",file,...flags]), url=new URL(output.match(/https?:\/\/\S+/)![0]);
+        assert.equal(url.origin,api);assert.match(url.pathname,new RegExp("^/"+visibility+"/[a-f0-9-]{36}$"));
+        return url.pathname;
+      };
+      const first=await upload("original"),second=await upload("correction");
+      assert.notEqual(first,second);
+      assert.equal(await (await req(first+"/preview","GET",human)).text(),"original");
+      assert.equal(await (await req(second+"/preview","GET",human)).text(),"correction");
+      assert.equal((await req(first+"/preview")).status,visibility==="public"?200:404);
+      if(visibility==="private"){
+        const link=new URL((await run(["share",api+first])).trim());
+        assert.equal(await (await req(link.pathname+"/preview")).text(),"original");
+        assert.equal((await req(link.pathname+"/download")).status,404);
+        const moved=new URL((await run(["make-public",api+first])).trim());
+        assert.equal(await (await req(moved.pathname+"/preview")).text(),"original");
+        assert.equal((await req(first+"/preview","GET",human)).status,404);
+        assert.equal((await req(link.pathname+"/preview")).status,404);
+      }
+    }
+    assert.equal(await draftList(),previous,"fixed uploads must not create live drafts");
+    for(const visibility of ["private","public"]){
+      const build=JSON.parse(await run(["start",visibility+" report"]));
+      const draft=new URL(build.watch).pathname,latest=new URL(build.published).pathname;
+      const options=visibility==="public"?["--public"]:[];
+      assert.equal((await req(latest)).status,404);
+      await run(["edit",build.agents[0].file],JSON.stringify({find:"",replace:"version one"}));
+      await run(["publish",build.watch,...options]);
+      const v1=(await req(latest+"/v/1","GET",human)).headers.get("location");
+      assert.ok(v1?.startsWith("/"+visibility+"/"));
+      const reopened=JSON.parse(await run(["open",build.watch]));
+      assert.equal(reopened.watch,build.watch);assert.notEqual(reopened.agents[0].file,build.agents[0].file);
+      await run(["edit",reopened.agents[0].file],JSON.stringify({find:"one",replace:"two"}));
+      assert.equal(await (await req(draft+"/content","GET",human)).text(),"version two");
+      await run(["publish",build.watch,...options]);
+      assert.equal(await (await req(v1+"/preview","GET",human)).text(),"version one");
+      const v2=(await req(latest,"GET",human)).headers.get("location");
+      assert.ok(v2 && v2!==v1);assert.equal(await (await req(v2+"/preview","GET",human)).text(),"version two");
+      if(visibility==="private"){
+        assert.equal((await req(v2+"/preview")).status,404);
+        const denied=cli(["publish",build.watch,"--public"]);assert.notEqual(await denied.done,0);
+        const moved=new URL((await run(["make-public",api+v1])).trim());
+        assert.equal((await req(latest+"/v/1")).headers.get("location"),moved.pathname);
+        assert.equal(await (await req(moved.pathname+"/preview")).text(),"version one");
+        assert.equal((await req(v2+"/preview")).status,404);
+      }else assert.equal((await req(v2+"/preview")).status,200);
+    }
+    const foreign=cli(["publish",api+room,"--public"]);assert.notEqual(await foreign.done,0);
+    await run(["logout"]);
+    const fresh=cli(["start","Untrusted again"]);
+    try{for(let i=0;i<100 && !fresh.err().includes("Terminal code:");i++)await delay(25);assert.match(fresh.err(),/\/approve\//);}
+    finally{fresh.child.kill();await fresh.done;}
+  });
+
   await t.test("one approval admits exactly one claimant",async ()=>{
     const verifier="a".repeat(64), label=Buffer.from("Separate room").toString("base64url"),end=Date.now()+600000;
     const id=createHash("sha256").update(verifier+"."+end+"."+label).digest("hex"),ticket=id+"/"+end+"/"+label;
@@ -119,6 +201,55 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
     const ok=await mf.dispatchFetch(origin+"/approve/"+ticket,{method:"POST",headers:{...human,"Content-Type":"application/x-www-form-urlencoded"},body:"code="+id.slice(0,8)});
     assert.equal(ok.status,200);
     assert.deepEqual((await Promise.all([claim(),claim()])).map(r=>r.status).sort(),[201,202]);
+  });
+
+  await t.test("machine publishing is bound to its own rooms and revocable",async ()=>{
+    const verifier=createHash("sha256").update(crypto.randomUUID()).digest("hex"),label=Buffer.from("Revocation fixture").toString("base64url"),end=Date.now()+600000;
+    const id=createHash("sha256").update("device-login:"+verifier+"."+end+"."+label).digest("hex"),ticket=id+"/"+end+"/"+label;
+    const claim=()=>req("/api/claim-device/"+ticket,"POST",{Authorization:"Bearer "+verifier});
+    assert.equal((await claim()).status,202);
+    const consent=await mf.dispatchFetch(origin+"/approve-device/"+ticket,{method:"POST",headers:{...human,"Content-Type":"application/x-www-form-urlencoded"},body:"code="+id.slice(0,8)});
+    assert.equal(consent.status,200);
+    const claims=await Promise.all([claim(),claim()]);
+    assert.deepEqual(claims.map(r=>r.status).sort(),[201,202]);
+    const {token,expires}=await claims.find(r=>r.status===201)!.json() as {token:string;expires:number};
+    assert.match(token,/^ad1_[a-f0-9]{64}$/);assert.ok(expires>Date.now() && expires<=Date.now()+90*86400_000);
+    const device={Authorization:"Bearer "+token};
+    const created=await req("/api/builds?name=DeviceTest","POST",device);assert.equal(created.status,201);
+    const own=await created.json() as {room:string;agents:{token:string}[]};
+    const ops=(r:string)=>"/api/device/rooms/"+r.split("/").pop();
+    const base=ops(own.room);
+    assert.equal((await req(own.room,"GET",device)).status,303);
+    assert.equal((await req(own.room+"/workbench","GET",device)).status,303);
+    assert.equal((await req(own.room+"/content","GET",device)).status,404);
+    assert.equal((await req("/api/artifacts?name=x.html","POST",device,"sample")).status,201);
+    assert.equal((await req("/private","GET",device)).status,303);
+    for(const creds of [a,human,{Authorization:"Bearer launcher-test"}]){
+      assert.ok(!(await req(base+"/revision","GET",creds)).ok);
+      assert.ok(!(await req(base+"/open","POST",creds)).ok);
+    }
+    for(const op of ["revision","open","publish"])assert.ok(!(await req(ops(room)+"/"+op,op==="revision"?"GET":"POST",device)).ok);
+    const foreign=await req("/api/artifacts?name=OwnerOnly.html","POST",{Authorization:"Bearer launcher-test"},"private");
+    const fileId=new URL((await foreign.json() as {url:string}).url).pathname.split("/").pop();
+    for(const op of ["share","make-public"])assert.equal((await req("/api/device/files/"+fileId+"/"+op,"POST",device,{hours:24})).status,404);
+    const grant={Authorization:"Bearer "+own.agents[0].token};
+    assert.equal((await req(own.room+"/edit","POST",grant,{find:"",replace:"first"})).status,200);
+    const stamp=await (await req(base+"/revision","GET",device)).json() as {expected:string};
+    assert.equal(stamp.expected,createHash("sha256").update("first").digest("hex"));
+    assert.equal((await req(own.room+"/edit","POST",grant,{find:"first",replace:"edited"})).status,200);
+    assert.equal((await req(base+"/publish","POST",device,{visibility:"public",...stamp})).status,409);
+    const management=await req("/private/devices","GET",human);
+    assert.equal(management.status,200);const list=await management.text();
+    assert.match(list,/Revocation fixture/);assert.ok(!list.includes(token));
+    assert.ok(!(await req("/private/devices","GET",device)).ok);
+    const revokePath=list.match(/action="([^"]+\/revoke)"/)?.[1];assert.ok(revokePath);
+    assert.equal((await req(revokePath,"POST",{...human,Origin:"https://else.invalid"})).status,403);
+    assert.equal((await req(revokePath,"POST",human)).status,303);
+    assert.ok(!(await req("/api/builds?name=Revoked","POST",device)).ok);
+    assert.ok(!(await req("/api/artifacts?name=blocked.html","POST",device,"sample")).ok);
+    for(const op of ["revision","open","publish"])assert.ok(!(await req(base+"/"+op,op==="revision"?"GET":"POST",device)).ok);
+    assert.deepEqual(await (await req(own.room+"/versions","GET",human)).json(),[]);
+    assert.equal((await req(own.room+"/state","GET",grant)).status,200);
   });
 
   if(process.env.ARTIFACT_BENCH==="1")await t.test("measure concurrent edits with two watchers",async ()=>{

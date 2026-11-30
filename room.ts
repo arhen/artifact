@@ -79,7 +79,11 @@ export class LiveRoom extends YServer {
     if (op.startsWith("published")) {
       const n = op.split("/")[1];
       const row = n ? this.db.exec<{path:string}>("SELECT path FROM versions WHERE n=?",Number(n)).toArray()[0] : this.db.exec<{path:string}>("SELECT path FROM versions ORDER BY n DESC LIMIT 1").toArray()[0];
-      if (row?.path.startsWith("/private/") && req.headers.get("X-Owner")!=="yes") return redirect("/auth/login?next="+encodeURIComponent("/published/"+this.name+(n?"/v/"+n:"")));
+      if(row?.path.startsWith("/private/")){
+        const moved=row.path.replace("/private/","/public/");
+        if(await this.env.FILES.head(moved.slice(1)))return redirect(moved);
+        if(req.headers.get("X-Owner")!=="yes")return redirect("/auth/login?next="+encodeURIComponent("/published/"+this.name+(n?"/v/"+n:"")));
+      }
       return row ? redirect(row.path) : reply("Not published.",404);
     }
 

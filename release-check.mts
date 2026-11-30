@@ -14,7 +14,8 @@ try{
   for(const k of ["PI_CODING_AGENT_DIR","CLAUDE_CONFIG_DIR","ARTIFACT_ORIGIN"])delete env[k];
   execFileSync("npm",["install","--prefix",dir,"--no-audit","--no-fund",join(dir,pkg.filename)],{env});
   const bin=join(dir,"node_modules","@arhen","artifact");
-  assert.match(execFileSync(process.execPath,[join(bin,"dist/artifact.mjs"),"--help"],{encoding:"utf8"}),/artifact start/);
+  const help=execFileSync(process.execPath,[join(bin,"dist/artifact.mjs"),"--help"],{encoding:"utf8"});
+  for(const command of ["login","start","open","upload","publish","logout"])assert.ok(help.includes(command),command+" missing from CLI help");
   const cli=(...args:string[])=>execFileSync(join(dir,"node_modules",".bin","artifact"),args,{env,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
   const skill=cli("skill");assert.match(skill,/name: artifact/);
   const files=[".pi/agent",".claude",".agents"].map(root=>join(home,root,"skills","artifact","SKILL.md"));
