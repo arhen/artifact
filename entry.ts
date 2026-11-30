@@ -1,12 +1,14 @@
 import client,{clientPath} from "virtual:live-client";
 import { isArchive } from "./archive.ts";
-import { pairing } from "./approval.ts";
+import { pairing, devicePairing } from "./approval.ts";
 export { Approvals } from "./approval.ts";
-import worker,{owner,uploader,page,viewer,reply,redirect,esc,uuid,getCookie} from "./worker.ts";
+import worker,{owner,uploader,deviceBearer,page,viewer,reply,redirect,esc,uuid,hash,getCookie} from "./worker.ts";
 export { LiveRoom } from "./room.ts";
 
 const live = new RegExp("^/live/("+uuid+")(?:/(workbench|sync|render|content|state|edit|presence|token|publish|versions))?$");
 const published = new RegExp("^/published/("+uuid+")(?:/v/([1-9][0-9]{0,8}))?$");
+const deviceRoom = new RegExp("^/api/device/rooms/("+uuid+")/(revision|publish|open)$");
+const deviceRevokePath = /^\/private\/devices\/([0-9a-f]{64})\/revoke$/;
 const workspace = (id: string, hosted: boolean) => {
   const stage = `<div id="stage"><iframe id="preview" sandbox="allow-scripts" title="Live artifact preview"></iframe><div id="pins" aria-hidden="true"></div></div>`;
   const editor = `<div id="editor"></div>`;
@@ -33,26 +35,127 @@ ${issued}</fieldset>
 <output id="notice" role="status"></output>${script}`;
 };
 
-async function createBuild(name: string,env: Env) {
+async function issueRoomGrants(roomId: string,env: Env) {
+  const stub=env.ROOMS.get(env.ROOMS.idFromName(roomId));
+  const agents=await Promise.all(["Structure","Design"].map(async name=>{
+    const r=await stub.fetch("https://room/token",{method:"POST",headers:{"x-partykit-room":roomId},body:JSON.stringify({name})});
+    if (!r.ok) throw Error("Could not issue room token");
+    return {name,...await r.json<{token:string;expires:number}>()};
+  }));
+  return reply(JSON.stringify({room:"/live/"+roomId,published:"/published/"+roomId,agents}),201,{"Content-Type":"application/json",Location:"/live/"+roomId});
+}
+
+async function createBuild(name: string,env: Env,deviceDigest?: string) {
   const id=crypto.randomUUID(),room="/live/"+id,stub=env.ROOMS.get(env.ROOMS.idFromName(id));
   const agents=await Promise.all(["Structure","Design"].map(async name=>{
     const r=await stub.fetch("https://room/token",{method:"POST",headers:{"x-partykit-room":id},body:JSON.stringify({name})});
     if (!r.ok) throw Error("Could not issue room token");
     return {name,...await r.json<{token:string;expires:number}>()};
   }));
-  await env.FILES.put("drafts/"+id,"",{customMetadata:{name:encodeURIComponent(name)}});
+  await env.FILES.put("drafts/"+id,"",{customMetadata:deviceDigest ? {name:encodeURIComponent(name),device:deviceDigest} : {name:encodeURIComponent(name)}});
   return reply(JSON.stringify({room,published:"/published/"+id,agents}),201,{"Content-Type":"application/json",Location:room});
+}
+
+async function devicesPage(req: Request,env: Env,url: URL) {
+  if (!await owner(req,env)) return redirect("/auth/login?next="+encodeURIComponent(url.pathname));
+  const db = env.APPROVALS.get(env.APPROVALS.idFromName("device-approvals"));
+  let list: { id: string; name: string; created: number; expires: number; revoked: number }[] = [];
+  try { list = await db.deviceList(); } catch { list = []; }
+  const now = Date.now();
+  const rows = list.map(d=>{
+    const sid = String(d.id);
+    const status = d.revoked ? "revoked" : !(d.expires > now) ? "expired" : "active";
+    const action = (d.revoked || !(d.expires > now)) ? "" : `<form method="post" action="/private/devices/${esc(sid)}/revoke"><button>Revoke</button></form>`;
+    return `<li><strong>${esc(String(d.name))}</strong> · created ${esc(new Date(d.created).toISOString())} · expires ${esc(new Date(d.expires).toISOString())} · <code>${esc(sid.slice(0,12))}…</code> · ${status} ${action}</li>`;
+  }).join("");
+  const body = `<p>Machine sign-ins last 90 days. A trusted machine can create drafts and publish its own drafts privately or publicly without more approvals. It can also directly create private or public files, manage preview links and move its own private items to Public. It cannot share or delete others.</p>`
+    +`<p>Revoking stops new drafts, renewals, uploads and publishes for that machine. Outstanding room grants finish their hour.</p>`
+    +(rows ? `<ul>${rows}</ul>` : `<p>No devices yet.</p>`)
+    +`<p><a href="/private">Private library</a></p>`;
+  return page("Devices",body,isArchive(env) ? "private" : undefined);
 }
 
 async function handle(req: Request,env: Env) {
   const url = new URL(req.url), p=url.pathname, method=req.method;
   if (p.startsWith("/approve/") || p.startsWith("/api/claim/")) return pairing(req,env,url,createBuild);
+  if (p.startsWith("/approve-device/") || p.startsWith("/api/claim-device/")) return devicePairing(req,env,url);
+  if (p==="/api/device/logout") {
+    if (method!=="POST") return reply("Method not allowed.",405);
+    const m = req.headers.get("Authorization")?.match(/^Bearer (ad1_[0-9a-f]{64})$/)?.[1];
+    if (!m) return reply("Device sign-in required.",401);
+    try {
+      const db = env.APPROVALS.get(env.APPROVALS.idFromName("device-approvals"));
+      await db.deviceRevoke(await hash(m));
+    } catch { /* idempotent: still succeed */ }
+    return reply(JSON.stringify({ok:true}),200,{"Content-Type":"application/json"});
+  }
+  if (p==="/private/devices") {
+    if (method!=="GET") return reply("Method not allowed.",405);
+    return devicesPage(req,env,url);
+  }
+  const rvk = deviceRevokePath.exec(p);
+  if (rvk) {
+    if (method!=="POST") return reply("Method not allowed.",405);
+    if (!await owner(req,env) || req.headers.get("Origin")!==url.origin) return reply("Not permitted.",403);
+    const db = env.APPROVALS.get(env.APPROVALS.idFromName("device-approvals"));
+    let ok = false;
+    try { ok = await db.deviceRevoke(rvk[1]); } catch { ok = false; }
+    if (!ok) return reply("Not found.",404);
+    return redirect("/private/devices");
+  }
   if (p==="/api/builds") {
     if (method!=="POST") return reply("Method not allowed.",405);
-    if (!await uploader(req,env)) return reply("Upload token required.",401);
     const name=url.searchParams.get("name")?.trim();
     if (!name || name.length>80 || /[\x00-\x1f\x7f]/.test(name)) return reply("Invalid draft title.",400);
-    return createBuild(name,env);
+    if (await uploader(req,env)) return createBuild(name,env);
+    const dev = await deviceBearer(req,env);
+    if (!dev) return reply("Upload token required.",401);
+    try {
+      const limit = await env.CLAIM_LIMIT.limit({key:"device-build:"+dev.id});
+      if (!limit.success) return reply("Slow down.",429,{"Retry-After":"10"});
+    } catch { return reply("Slow down.",429,{"Retry-After":"10"}); }
+    return createBuild(name,env,dev.id);
+  }
+  const dm = deviceRoom.exec(p);
+  if (dm) {
+    const roomId = dm[1], action = dm[2];
+    const dev = await deviceBearer(req,env);
+    if (!dev) return reply("Device sign-in required.",401);
+    const meta = await env.FILES.head("drafts/"+roomId);
+    if (!meta) return reply("Not found.",404);
+    const tag = (meta.customMetadata as Record<string,string> | undefined)?.device;
+    if (typeof tag!=="string" || tag!==dev.id) return reply("Not found.",404);
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
+    if (action==="revision") {
+      if (method!=="GET") return reply("Method not allowed.",405);
+      const r = await stub.fetch("https://room/revision",{method:"GET",headers:{"x-partykit-room":roomId}});
+      const text = await r.text();
+      return reply(text,r.status as 200,{"Content-Type":"application/json"});
+    }
+    if (action==="open") {
+      if (method!=="POST") return reply("Method not allowed.",405);
+      try {
+        const limit = await env.CLAIM_LIMIT.limit({key:"device-open:"+dev.id});
+        if (!limit.success) return reply("Slow down.",429,{"Retry-After":"10"});
+      } catch { return reply("Slow down.",429,{"Retry-After":"10"}); }
+      return issueRoomGrants(roomId,env);
+    }
+    if (action==="publish") {
+      if (method!=="POST") return reply("Method not allowed.",405);
+      const clen = Number(req.headers.get("Content-Length"));
+      if (!Number.isSafeInteger(clen) || clen<=0 || clen>2048) return reply("Invalid publish request.",400);
+      let data: unknown;
+      try { data = JSON.parse(await req.text()); } catch { return reply("Invalid publish request.",400); }
+      if (!data || typeof data!=="object" || Array.isArray(data)) return reply("Invalid publish request.",400);
+      const { visibility, expected } = data as Record<string,unknown>;
+      if (visibility!=="private" && visibility!=="public") return reply("Choose a visibility.",400);
+      if (typeof expected!=="string" || !/^[0-9a-f]{64}$/.test(expected)) return reply("Invalid expected revision.",400);
+      const r = await stub.fetch("https://room/publish",{method:"POST",headers:{"x-partykit-room":roomId,"X-Draft-Name":meta.customMetadata?.name ?? "Draft","X-Device":dev.id,"Content-Type":"application/json"},body:JSON.stringify({visibility,expected})});
+      const text = await r.text();
+      const ct = r.headers.get("Content-Type") || "application/json";
+      return reply(text,r.status as 200,{"Content-Type":ct});
+    }
+    return reply("Not found.",404);
   }
   if (p===clientPath && method==="GET") return reply(client,200,{"Content-Type":"application/javascript","Cache-Control":"public, max-age=31536000, immutable"});
   const pub=published.exec(p), m=live.exec(p);

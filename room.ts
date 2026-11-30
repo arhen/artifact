@@ -72,6 +72,10 @@ export class LiveRoom extends YServer {
     const op = new URL(req.url).pathname.slice(1);
     if (op === "content" || op === "render") return reply(op==="content" ? this.source.toString() : this.source.toString().replace(/^(\s*<!doctype\s+html[^>]*>)?/i,(_,doctype)=>(doctype ?? "")+"<script>"+geometry+"</script>"),200,{"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":sandbox});
     if (op === "versions") return json(this.db.exec("SELECT n,path FROM versions ORDER BY n DESC LIMIT 100").toArray());
+    if (op === "revision") {
+      if (req.method!=="GET") return reply("Method not allowed.",405);
+      return json({expected:await hash(this.source.toString())});
+    }
     if (op.startsWith("published")) {
       const n = op.split("/")[1];
       const row = n ? this.db.exec<{path:string}>("SELECT path FROM versions WHERE n=?",Number(n)).toArray()[0] : this.db.exec<{path:string}>("SELECT path FROM versions ORDER BY n DESC LIMIT 1").toArray()[0];
@@ -107,7 +111,9 @@ export class LiveRoom extends YServer {
         const source=this.source.toString();
         if (body.expected !== await hash(source)) return reply("Draft changed. Review before publishing.",409);
         const key = body.visibility+"/"+crypto.randomUUID();
-        await this.env.FILES.put(key,source,{customMetadata:{name:(req.headers.get("X-Draft-Name") || "Draft")+".html"}});
+        const devTag = req.headers.get("X-Device");
+        const meta: Record<string,string> = /^[0-9a-f]{64}$/.test(devTag ?? "") ? {name:(req.headers.get("X-Draft-Name") || "Draft")+".html",device:devTag as string} : {name:(req.headers.get("X-Draft-Name") || "Draft")+".html"};
+        await this.env.FILES.put(key,source,{customMetadata:meta});
         this.db.exec("INSERT INTO versions(path) VALUES (?)","/"+key);
         const {n} = this.db.exec("SELECT last_insert_rowid() AS n").one();
         return json({version:n,latest:"/published/"+this.name,url:"/published/"+this.name+"/v/"+n},201);

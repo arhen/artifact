@@ -1,6 +1,6 @@
 import { archiveDocument, isArchive, mark, returnBanner, type Shelf } from "./archive.ts";
 
-const configuredOwner = (env: Env) => /^[1-9]\d{0,19}$/.test(env.OWNER_GITHUB_ID ?? "");
+export const configuredOwner = (env: Env) => /^[1-9]\d{0,19}$/.test(env.OWNER_GITHUB_ID ?? "");
 const MAX = 8 * 1024 * 1024;
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const route = new RegExp("^/(public|private)/(" + uuid + ")(/preview|/download)?$");
@@ -42,7 +42,7 @@ async function owner(req: Request, env: Env) {
   return !!(configuredOwner(env) && sessionReady(env) && m && Number(m[1]) > Date.now() && await hash(m[2]) === await hash(await signature(env.SESSION_SECRET,env.OWNER_GITHUB_ID+":"+m[1])));
 }
 const livePath = new RegExp("^(?:/live(?:/"+uuid+"(?:/workbench)?)?|/published/"+uuid+"(?:/v/[1-9][0-9]{0,8})?)$");
-const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || shareManage.test(p ?? "") || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
+const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || p === "/private/devices" || /^\/approve-device\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || shareManage.test(p ?? "") || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
 async function auth(req: Request, url: URL, env: Env) {
   if (!configuredOwner(env) || !sessionReady(env) || !env.PUBLIC_ORIGIN || url.origin!==env.PUBLIC_ORIGIN || !env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return reply("GitHub sign-in is not configured.",503);
   const callback = env.PUBLIC_ORIGIN+"/auth/callback";
@@ -74,12 +74,35 @@ async function auth(req: Request, url: URL, env: Env) {
   res.headers.append("Set-Cookie",cookie("oauth","",0));
   return res;
 }
+export async function deviceBearer(req: Request, env: Env) {
+  const m = req.headers.get("Authorization")?.match(/^Bearer (ad1_[0-9a-f]{64})$/)?.[1];
+  if (!m) return null;
+  if (!configuredOwner(env) || !env.PUBLIC_ORIGIN) return null;
+  const id = await hash(m);
+  try {
+    const ns = env.APPROVALS as unknown as { get(id: unknown): { deviceCheck(id: string): Promise<{ id: string; name: string; created: number; expires: number; revoked: number; owner: string; origin: string } | null> }; idFromName(name: string): unknown };
+    const rec = await ns.get(ns.idFromName("device-approvals")).deviceCheck(id);
+    if (!rec || rec.revoked || !(rec.expires > Date.now())) return null;
+    if (rec.owner !== env.OWNER_GITHUB_ID || rec.origin !== env.PUBLIC_ORIGIN) return null;
+    return { token: m, id, record: rec };
+  } catch { return null; }
+}
 export async function uploader(req: Request,env: Env) {
   const token=req.headers.get("Authorization")?.match(/^Bearer (\S+)$/)?.[1];
   return !!(env.UPLOAD_TOKEN && token && await hash(token) === await hash(env.UPLOAD_TOKEN));
 }
 async function upload(req: Request, url: URL, env: Env) {
-  if (!await uploader(req,env)) return reply("Upload token required.",401);
+  const admin = await uploader(req,env);
+  let devDigest: string | undefined;
+  if (!admin) {
+    const dev = await deviceBearer(req,env);
+    if (!dev) return reply("Upload token required.",401);
+    devDigest = dev.id;
+    try {
+      const limit = await env.CLAIM_LIMIT.limit({ key: "device-upload:"+dev.id });
+      if (!limit.success) return reply("Slow down.",429,{"Retry-After":"10"});
+    } catch { return reply("Slow down.",429,{"Retry-After":"10"}); }
+  }
   const name = url.searchParams.get("name") || "";
   const scope = url.searchParams.get("visibility") ?? "private";
   if (!["public","private"].includes(scope) || !name.trim() || encoder.encode(name).length > 180 || /[\x00-\x1f\x7f/\\]/.test(name)) return reply("Use a filename (max 180 bytes) and visibility public or private.",400);
@@ -95,7 +118,7 @@ async function upload(req: Request, url: URL, env: Env) {
     chunks.push(value);
   }
   const key = scope+"/"+crypto.randomUUID();
-  await env.FILES.put(key,await new Blob(chunks).arrayBuffer(),{customMetadata:{name:encodeURIComponent(name)}});
+  await env.FILES.put(key,await new Blob(chunks).arrayBuffer(),{customMetadata:devDigest ? {name:encodeURIComponent(name),device:devDigest} : {name:encodeURIComponent(name)}});
   return reply(JSON.stringify({url:url.origin+"/"+key,visibility:scope}),201,{"Content-Type":"application/json",Location:url.origin+"/"+key});
 }
 async function serve(req: Request, env: Env) {
@@ -141,10 +164,10 @@ async function serve(req: Request, env: Env) {
       const heading = publicShelf ? '<p class="meta">Anyone may read these files.</p>' : '<p class="meta">Owner-only library · Share individual files by link.</p>';
       const contents = rows ? '<ul class="index">'+rows+'</ul>' : '<p class="empty">No '+scope+' artifacts yet.</p>';
       const next = list.truncated ? '<a href="?cursor='+encodeURIComponent(list.cursor)+'">Next page →</a>' : "";
-      const actions = publicShelf ? "" : '<div class="actions"><a href="/live">Open live drafts</a><form method="post" action="/auth/logout"><button>Sign out</button></form></div>';
+      const actions = publicShelf ? "" : '<div class="actions"><a href="/live">Open live drafts</a><a href="/private/devices">Devices</a><form method="post" action="/auth/logout"><button>Sign out</button></form></div>';
       return page(title,heading+contents+next+actions,publicShelf ? "public" : "private");
     }
-    return page(scope === "public" ? "Public artifacts" : "Private library",(rows ? "<ul>"+rows+"</ul>" : "<p>No "+scope+" artifacts yet.</p>")+(list.truncated ? '<a href="?cursor='+encodeURIComponent(list.cursor)+'">Next page</a>' : "")+(scope === "private" ? '<p><a href="/live">Live drafts</a></p><form method="post" action="/auth/logout"><button>Sign out</button></form>' : ""));
+    return page(scope === "public" ? "Public artifacts" : "Private library",(rows ? "<ul>"+rows+"</ul>" : "<p>No "+scope+" artifacts yet.</p>")+(list.truncated ? '<a href="?cursor='+encodeURIComponent(list.cursor)+'">Next page</a>' : "")+(scope === "private" ? '<p><a href="/live">Live drafts</a> · <a href="/private/devices">Devices</a></p><form method="post" action="/auth/logout"><button>Sign out</button></form>' : ""));
   }
   if (!match) return reply("Not found.",404);
   const key = match[1]+"/"+match[2], mode = match[3];
