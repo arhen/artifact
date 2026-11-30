@@ -15,6 +15,7 @@ function need<T extends HTMLElement>(id: string): T | null {
 
 const base = location.pathname.replace(/\/workbench$/, "");
 const editing = location.pathname.endsWith("/workbench");
+const publicWatch = !editing && !!document.querySelector('#live-presence[data-public-watch]');
 const doc = new Y.Doc();
 const source = doc.getText("source");
 const provider = new WebsocketProvider(location.origin.replace(/^http/, "ws") + base, "sync", doc, {
@@ -277,6 +278,46 @@ frame.addEventListener("load", () => {
   schedulePaint();
 });
 
+// Read-only live feed for public watch only. Never opens the Yjs writable
+// socket or edit history: polls GET base/feed {expected, presence} sequentially
+// and reuses the same pin rendering, status text, geometry and CSP as Yjs.
+let lastExpected = "";
+let feedTimer: number | undefined;
+let feedStopped = false;
+let feedBusy = false;
+async function pollFeedOnce(): Promise<void> {
+  try {
+    const res = await fetch(base + "/feed", { cache: "no-store" });
+    if (!res.ok) { setConn("waiting"); return; }
+    const data = (await res.json()) as { expected?: unknown; presence?: unknown };
+    if (typeof data.expected !== "string" || !Array.isArray(data.presence)) return;
+    agents = data.presence as Presence[];
+    const ids = new Set(agents.map(a => a.id));
+    for (const id of assigned.keys()) if (!ids.has(id)) assigned.delete(id);
+    setConn("live");
+    schedulePaint();
+    if (data.expected !== lastExpected) {
+      lastExpected = data.expected;
+      rendering = false;
+      dirty = false;
+      clearTimeout(watchdog);
+      frame.src = base + "/render?revision=" + (++revision);
+      watchdog = window.setTimeout(settle, 3000);
+      rendering = true;
+    }
+  } catch {
+    setConn("waiting");
+  }
+}
+async function feedLoop(): Promise<void> {
+  if (!publicWatch || editing || feedStopped) return;
+  if (!document.hidden && !feedBusy) {
+    feedBusy = true;
+    try { await pollFeedOnce(); } finally { feedBusy = false; }
+  }
+  if (!publicWatch || editing || feedStopped) return;
+  feedTimer = window.setTimeout(feedLoop, 2000);
+}
 provider.on("sync", (ready: boolean) => {
   setConn(ready ? "live" : "waiting");
   if (!ready) return;
@@ -309,7 +350,12 @@ source.observe(() => {
   schedulePaint();
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
+  if (document.hidden) return;
+  if (publicWatch) {
+    if (feedTimer !== undefined) { clearTimeout(feedTimer); feedTimer = undefined; }
+    if (!feedBusy) void feedLoop();
+    schedulePaint();
+  } else {
     render();
     schedulePaint();
   }
@@ -446,4 +492,9 @@ function startWorkbench(): void {
 }
 
 if (editing) startWorkbench();
-provider.connect();
+if (publicWatch) {
+  setConn("waiting");
+  void feedLoop();
+} else {
+  provider.connect();
+}

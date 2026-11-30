@@ -76,6 +76,16 @@ export class LiveRoom extends YServer {
       if (req.method!=="GET") return reply("Method not allowed.",405);
       return json({expected:await hash(this.source.toString())});
     }
+    if (op === "feed") {
+      if (req.method!=="GET") return reply("Method not allowed.",405);
+      for (const [id,p] of this.agents) if (p.until <= Date.now()) this.agents.delete(id);
+      const presence = [...this.agents.values()].map(a=>({
+        id:a.id,name:a.name,status:a.status,until:a.until,
+        ...(a.target!==undefined?{target:a.target}:{}),
+        ...(a.pointer!==undefined?{pointer:{x:a.pointer.x,y:a.pointer.y}}:{}),
+      }));
+      return json({expected:await hash(this.source.toString()),presence});
+    }
     if (op.startsWith("published")) {
       const n = op.split("/")[1];
       const row = n ? this.db.exec<{path:string}>("SELECT path FROM versions WHERE n=?",Number(n)).toArray()[0] : this.db.exec<{path:string}>("SELECT path FROM versions ORDER BY n DESC LIMIT 1").toArray()[0];

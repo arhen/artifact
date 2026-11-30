@@ -42,7 +42,7 @@ async function owner(req: Request, env: Env) {
   return !!(configuredOwner(env) && sessionReady(env) && m && Number(m[1]) > Date.now() && await hash(m[2]) === await hash(await signature(env.SESSION_SECRET,env.OWNER_GITHUB_ID+":"+m[1])));
 }
 const livePath = new RegExp("^(?:/live(?:/"+uuid+"(?:/workbench)?)?|/published/"+uuid+"(?:/v/[1-9][0-9]{0,8})?)$");
-const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || p === "/private/devices" || /^\/approve-device\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || shareManage.test(p ?? "") || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
+const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || /^\/approve-public\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || p === "/private/devices" || /^\/approve-device\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || shareManage.test(p ?? "") || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
 async function auth(req: Request, url: URL, env: Env) {
   if (!configuredOwner(env) || !sessionReady(env) || !env.PUBLIC_ORIGIN || url.origin!==env.PUBLIC_ORIGIN || !env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return reply("GitHub sign-in is not configured.",503);
   const callback = env.PUBLIC_ORIGIN+"/auth/callback";
