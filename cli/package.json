@@ -1,6 +1,6 @@
 {
   "name": "@arhen/artifact",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Trusted-machine CLI for live drafts, fixed files and private preview links",
   "type": "module",
   "license": "MIT",
