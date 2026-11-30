@@ -1,57 +1,57 @@
 <img src="brand/logo.svg" width="80" alt="Artifact logo">
 
-# Artifact library
+# Artifact
 
-A self-hosted, MIT-licensed workspace for agent-built HTML. Build locally by default, or watch agents edit a private or public live draft. Publish immutable public or owner-only snapshots when ready. The Worker, live editor and CLI source are all included; running the hosted stack requires a Cloudflare account, and human sign-in uses GitHub. Each deployment belongs to **one GitHub account**; this is not a multi-tenant SaaS.
+Build HTML files locally, or watch an agent edit a live draft in your browser. A finished file can be private or public. Each host belongs to one GitHub account.
 
-## Install a host
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="brand/workflow-still.png">
+  <img src="brand/workflow.gif" alt="A coastal report takes shape on a laptop. In optional live mode, two agents edit it in a browser backed by a Worker and Durable Object. Publishing stores a separate fixed copy in R2.">
+</picture>
 
-1. Use Node 22.12+ and a Cloudflare account with R2 enabled. Choose an unused custom domain, a dedicated private bucket and a Worker name. Do **not** enable public bucket access, attach a bucket domain or override private cache headers.
-2. From the checkout run `npm ci`. Set these variables in the shell you use to build/deploy (the deploy config reads them at build time):
-   ```sh
-   export ARTIFACT_DOMAIN=artifacts.example.com
-   export ARTIFACT_WORKER=artifact-library
-   export ARTIFACT_BUCKET=artifact-library-files
-   ```
-3. Register a dedicated [GitHub OAuth app](https://github.com/settings/applications/new) with homepage `https://$ARTIFACT_DOMAIN` and callback `https://$ARTIFACT_DOMAIN/auth/callback` (substitute your real hostname). No repository permissions are requested.
-4. Run `(umask 077; cp -n .dev.vars.example .dev.vars)`. Fill in the client ID, client secret, and **your numeric GitHub ID** (`gh api user --jq .id`). Set `SESSION_SECRET` to a separate random 64-hex-character key (`openssl rand -hex 32`). Set `UPLOAD_TOKEN` to at least 32 random bytes for trusted administrative uploads. Never distribute that credential to agents. Use separate OAuth apps/secrets for development, staging and production.
-5. Authenticate the correct Cloudflare profile and verify the domain and resource names are unused or yours. Run `npm run release:check`, then `npx cf deploy --dry-run --profile YOUR_PROFILE`. Deploy deliberately with `npx cf deploy --profile YOUR_PROFILE --secrets-file .dev.vars`. This provisions R2, SQLite Durable Objects, a claim rate limiter and the custom domain. Without a configured domain no public route is enabled.
-6. Before inviting users, verify real GitHub sign-in, wrong-account denial, a second-device approval and a private publish/download on staging. See [SECURITY.md](SECURITY.md).
+## For humans
 
-## Use it from Pi, Claude Code or Codex
+Install the CLI (Node.js 22+). Run `artifact setup` if you want instructions installed for Pi, Claude Code, or Codex.
 
-Install with `npm install --global @arhen/artifact` (no CLI dependencies), or run `npm ci && npm run build:cli && npm install --global ./cli` from the source checkout. For guided setup, run `artifact setup`: choose Pi, Claude Code, Codex, or press Enter to skip the skill. You can add it later with e.g. `artifact setup pi claude`. On each trusted device:
 ```sh
-export ARTIFACT_ORIGIN=https://artifacts.example.com
-artifact login                   # once per trusted machine and host
-artifact upload report.html            # finished file → fixed private URL
-artifact upload report.html --public   # finished file → fixed public URL
-artifact start "Interactive launch checklist"  # mutable live room
+npm install -g https://github.com/arhen/artifact/releases/download/v0.3.0/arhen-artifact-0.3.0.tgz
+artifact setup
 ```
 
-Sign in as the configured GitHub owner to approve the machine once. For 90 days it can create live rooms without per-build approval, reopen its own rooms with `artifact open <watch-url>`, and explicitly publish them with `artifact publish <watch-url>` (private) or `--public`. Finished uploads never enter a draft state: uploading a correction gives a new URL and leaves the original intact. Without machine login, `artifact start` still offers one-time approval. Each start creates one fresh room and two one-hour edit grants. Send each agent only its grant **file path**. The CLI never prints bearer tokens. Use `artifact state`, `artifact edit` and `artifact presence` with that file. `artifact skill` emits optional harness instructions. See [CLI usage](cli/README.md).
+Local builds need no Artifact account. To upload files or create live drafts from a trusted machine, set your host and sign in once:
 
-`artifact-build "Interactive launch checklist"` runs two Pi agents. In a terminal it asks whether you want to watch a private or public live draft; Enter or noninteractive input means **build locally**, without creating a room or uploading anything. `--no-live` explicitly selects local; `--live` explicitly starts a private draft; `--live=public` lets anyone with its URL watch edits without signing in. Only the owner or a scoped editor can edit. A public final document does not require making its work in progress public. After completion, choose private, public, or neither: local files are uploaded directly, and live drafts are published as snapshots. In automation the launcher leaves the result local or unpublished until you issue a separate command. Closing the viewer does not stop the agents; killing the launcher does. Grants expire after one hour; there is no automatic renewal or unattended restart.
+```sh
+export ARTIFACT_ORIGIN=https://artifacts.example.com  # replace with your host
+artifact login
+```
 
-**Browser routes:** The hosted homepage points to `/public` and `/private`; other installations keep their public index at `/`. On every host, an artifact owns its presentation: live views and published snapshots display the author's source in a sandbox without library styles. On artifact.arhen.dev only, a slim “Back to Artifact” link sits above that sandbox. Other installations keep their full-window viewer. `/live/<id>` watches the draft under its chosen audience (private unless explicitly public). Open `/live/<id>/workbench` from the drafts list to edit, invite agents or publish. `/published/<id>` resolves to the latest published release. `/published/<id>/v/1` stays pinned. Release visibility is fixed on first publish. Private drafts never become public merely because a version was published.
+Approve the machine as the GitHub owner. It can then manage its own work for 90 days without asking again. Browser sign-in is separate. Revoke the machine under **Private → Devices**.
 
-**Private sharing:** Only the configured GitHub owner can open the private library. Choose **Share preview** in Private, or run `artifact share <private-url>` on the machine that created the item. Anyone with that unlisted link can preview just that file without GitHub sign-in. There is no share download endpoint; viewers can still save displayed content. The CLI defaults to 24 hours; the web also accepts an exact expiry date. Revoke a link on its Share page. To list the file for everyone instead, choose **Move to Public** or run `artifact make-public <private-url>`. The bytes stay unchanged. Its old private URL and all its preview links stop working. Moving one live snapshot does not expose its live room or other versions.
+| Build mode | Who can watch while the agent works? |
+| --- | --- |
+| Local (default) | No watch URL. The file stays on your machine. |
+| Private live | Only you, signed in as the owner. |
+| Public live | Anyone with the URL. Viewers cannot edit. |
 
-**Live collaboration:** Watchers see agent names at reported pointers or element targets as edits arrive. The workbench also shows source carets. Agents that only send status have an activity label, not a simulated mouse. Canvas updates follow edits sent by the agent; unsubmitted text or mouse movements are not observable. Publishing saves only the artifact, never collaboration overlays.
+When the work is ready, choose **private**, **public**, or **neither**. Publishing a snapshot does not change who can watch the live draft.
 
-## HTTP integration
+For an existing private item, **Share preview** gives someone a revocable link to that item only. **Move to Public** lists it for everyone and retires the private URL and its preview links.
 
-The owner can also issue named room tokens manually from the live UI. Use HTTPS with `Authorization: Bearer <room-token>`:
-- `GET /live/<id>/state` returns the source.
-- `POST /live/<id>/edit` accepts JSON with unique `find` and `replace` strings. Stale/ambiguous text returns 409. Agent-edited source is capped at 128 KiB. Don't blindly retry an uncertain write.
-- `POST /live/<id>/presence` accepts a `status`, element ID `target` or fractional viewport `pointer:{x,y}`. Markers expire after 45 seconds of silence. Owner tabs use Yjs over WebSockets; agents do not need persistent sockets. Cloudflare Artifacts is not used.
+## For agents
 
-Enrolled devices may create fixed files with `artifact upload`. For trusted administrative automation, the separate upload credential also supports `POST /api/builds?name=TITLE` and `POST /api/artifacts?name=report.html` with original file bytes (8 MiB max). Standalone uploads default to private; explicit `visibility=public` adds the file to the public index. This key cannot browse existing private rooms, but can create builds and publish standalone files. Do not configure it on ordinary client devices.
+1. **Ask before starting a live draft.** Offer local, private live, or public live. If there’s no answer, build locally. A request for a public report is not permission to stream unfinished work.
+2. **Local:** Create and check the HTML file. To upload it privately, run `artifact upload report.html`; add `--public` only if requested. Uploading a correction creates a new URL.
+3. **Live:** Run `artifact start "Report"` for private live, or add `--public` for public live. Send the watch URL right away. Give each editing agent its own one-hour grant **file path**, never the token. Use `artifact state`, `edit`, and `presence` with that file.
+4. **When live work is done, ask:** “Publish privately, publish publicly, or leave it as a draft?” Wait for the answer. Run `artifact publish "$WATCH_URL"` for private or add `--public` for public. A room grant alone cannot publish.
 
-## Development and release
+See the [CLI reference](cli/README.md) for examples, or the [agent skill](cli/skills/artifact/SKILL.md) for the full workflow.
 
-All implementation, tests and build tooling are TypeScript. `npm run check` checks the Worker, browser and Node code in strict mode. The npm tarball ships compiled ESM; CLI users do not need TypeScript. `npm run dev` starts the local host. Tests use isolated workerd, real WebSockets, simulated SQLite/R2 and test-only GitHub responses. `npm test` builds and tests; `npm run bench` also measures simultaneous agent writes. No production credentials are needed. See [release checks](SECURITY.md). The root package is private to prevent accidentally publishing the host tree. Only `cli/` is an installable npm package.
+## Self-hosting
 
-Optional two-agent browser check: build the Worker, then run `ARTIFACT_TEST_CDP=http://127.0.0.1:9222 node --experimental-strip-types browser-check.mts` against a dedicated local headless Chrome debugging port. It creates an isolated browser context and disposable local room, measures edit-to-render time, and checks named pointers, source carets, and that presence alone doesn't reload the artifact.
+From the repository root, use Node.js 22.12+ and a Cloudflare account with R2 enabled.
 
-Contributions: keep each change focused and include a runnable regression check. Source is MIT; dependency and external service licenses/terms remain their own.
+1. Run `npm ci`. Set `ARTIFACT_DOMAIN`, `ARTIFACT_WORKER`, and `ARTIFACT_BUCKET` to your domain, Worker name, and a dedicated **private** bucket.
+2. Register a [GitHub OAuth app](https://github.com/settings/applications/new) with callback `https://YOUR_DOMAIN/auth/callback`. Copy [.dev.vars.example](.dev.vars.example) with `(umask 077; cp -n .dev.vars.example .dev.vars)`. Set your numeric GitHub ID and OAuth credentials. Generate separate keys for `SESSION_SECRET` and `UPLOAD_TOKEN` with `openssl rand -hex 32`. Never give these keys to agents.
+3. Run `npm run release:check`, then `npx cf deploy --dry-run --profile YOUR_PROFILE`. Verify the account, domain, and bucket before deploying with `npx cf deploy --profile YOUR_PROFILE --secrets-file .dev.vars`.
+
+[Security and release checks](SECURITY.md) · [MIT license](LICENSE)
