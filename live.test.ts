@@ -170,6 +170,11 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
       assert.equal((await req(draft+"/content")).status,publicWatch?200:404);
       if(publicWatch){
         assert.equal(await (await req(draft+"/content")).text(),"version one");
+        const feed=await (await req(draft+"/feed")).json() as {expected:string;presence:Record<string,unknown>[]};
+        assert.equal(feed.expected,createHash("sha256").update("version one").digest("hex"));
+        assert.ok(feed.presence.some(a=>a.name==="Structure"));
+        assert.ok(feed.presence.every(a=>!Object.hasOwn(a,"token") && !Object.hasOwn(a,"caret")));
+        assert.equal((await req(room+"/feed")).status,404);
         assert.match((await req(draft+"/render")).headers.get("Content-Security-Policy")!,/sandbox allow-scripts/);
         assert.equal((await req(draft+"/workbench")).status,303);
         assert.equal((await req(draft+"/sync","GET",{Origin:origin,Upgrade:"websocket"})).status,404);

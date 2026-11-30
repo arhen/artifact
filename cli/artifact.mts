@@ -81,7 +81,7 @@ async function globalTarget() {
   catch{name=undefined;}
   if(name!=="@arhen/artifact")throw Error("Could not locate this package; nothing removed. Remove the global package with: npm uninstall --global @arhen/artifact.");
   let globalRoot: string;
-  try {globalRoot=execFileSync(npmBin,["root","-g"],{encoding:"utf8"}).trim();}
+  try {globalRoot=execFileSync(npmBin,["root","-g"],{encoding:"utf8",shell:process.platform==="win32"}).trim();}
   catch{throw Error("Could not find the global npm root; nothing removed. Remove the global package with: npm uninstall --global @arhen/artifact.");}
   const expected=join(globalRoot,"@arhen","artifact");
   let same=false;
@@ -111,10 +111,10 @@ async function uninstall(args: string[]) {
   await globalTarget();
   if(drop)await removeSkills();
   else console.log("Kept skills.");
-  try {execFileSync(npmBin,["uninstall","--global","@arhen/artifact"],{stdio:"inherit"});}
+  try {execFileSync(npmBin,["uninstall","--global","@arhen/artifact"],{stdio:"inherit",shell:process.platform==="win32"});}
   catch{throw Error("Global removal failed; retry with: npm uninstall --global @arhen/artifact.");}
   console.log("Removed global package @arhen/artifact.");
-  console.log("Kept credentials and artifacts in ~/.artifact-devices and ~/.artifact-grants.");
+  console.log("Kept device credentials, room grants and all artifacts.");
 }
 async function writeGrants(host: string,b: Build) {
   const root=join(homedir(),".artifact-grants");await mkdir(root,{mode:0o700,recursive:true});
