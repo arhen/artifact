@@ -46,7 +46,7 @@ async function writeGrants(host: string,b: Build) {
 }
 
 function help() {
-  console.log("artifact login [device name] | logout | start TITLE | open WATCH_URL | publish WATCH_URL [--public] | upload FILE [--public] | share PRIVATE_URL [--expires-in HOURS|--no-expiry] | make-public PRIVATE_URL | state GRANT_FILE | edit GRANT_FILE < patch.json | presence GRANT_FILE < activity.json | setup [pi claude codex | none] | skill");
+  console.log("artifact login [device name] | logout | start TITLE [--public] | open WATCH_URL | publish WATCH_URL [--public] | upload FILE [--public] | share PRIVATE_URL [--expires-in HOURS|--no-expiry] | make-public PRIVATE_URL | state GRANT_FILE | edit GRANT_FILE < patch.json | presence GRANT_FILE < activity.json | setup [pi claude codex | none] | skill");
 }
 
 async function main() {
@@ -110,9 +110,10 @@ async function main() {
     return;
   }
   if(command==="start"){
-    const title=args.join(" ").trim();
+    const publicLive=args.includes("--public");
+    const title=args.filter(a=>a!=="--public").join(" ").trim();
     if(!title || title.length>80 || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(title))throw Error("Supply a short draft title (1–80 characters).");
-    const b=await requestBuild(host,title);
+    const b=await requestBuild(host,title,undefined,publicLive);
     const {agents}=await writeGrants(host,b);
     console.log(JSON.stringify({watch:host+b.room,published:host+b.published,agents},null,2));
     return;

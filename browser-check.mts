@@ -37,11 +37,12 @@ try {
   await edit(0,"",source,{target:"title"});
   const expiry=Date.now()+120000;
   const cookie=expiry+"."+createHmac("sha256",secret).update("artifact-session:1:"+expiry).digest("hex");
-  async function tab(path:string){
+  async function tab(path:string,signedIn=true){
     const {targetId}=await call("Target.createTarget",{url:"about:blank",browserContextId});
     const {sessionId}=await call("Target.attachToTarget",{targetId,flatten:true});
     const send=(method:string,params={})=>call(method,params,sessionId);
-    await send("Page.enable");await send("Log.enable");await send("Network.enable");await send("Network.setCookie",{url:origin,name:"__Host-session",value:cookie,secure:true,httpOnly:true,path:"/"});
+    await send("Page.enable");await send("Log.enable");await send("Network.enable");if(signedIn)await send("Network.setCookie",{url:origin,name:"__Host-session",value:cookie,secure:true,httpOnly:true,path:"/"});
+    else await send("Network.clearBrowserCookies");
     await send("Page.addScriptToEvaluateOnNewDocument",{source:'if(window===top)addEventListener("message",e=>{if(e.source===document.querySelector("iframe")?.contentWindow && e.data?.proof){window.lastProof=e.data.proof;window.proofs=(window.proofs||0)+1}})'});
     await send("Page.navigate",{url:origin+path});
     const evaluate=async(expr:string)=>(await send("Runtime.evaluate",{expression:expr,returnByValue:true})).result.value;
@@ -78,6 +79,14 @@ try {
   console.log("Named pointers and activity arrived without reloading the artifact.");
   await watch("document.querySelector('header a').click()");
   await until(()=>watch("location.pathname==='/' && document.body.classList.contains('home')"),"Return link did not reach the homepage");
+  const publicRoom=await post("/api/builds?name=Public+fixture&visibility=public","fixture");
+  await post(publicRoom.room+"/edit",publicRoom.agents[0].token,{find:"",replace:source});
+  const anonymous=await tab(publicRoom.room,false);
+  await anonymous.activate();
+  await until(()=>anonymous("window.lastProof==='Proof A'"),"Anonymous public draft did not render");
+  await post(publicRoom.room+"/edit",publicRoom.agents[0].token,{find:"Proof A",replace:"Public progress",target:"title",status:"Revising"});
+  await until(()=>anonymous("window.lastProof==='Public progress' && document.getElementById('live-status')?.textContent.includes('Revising')"),"Anonymous watcher missed a live edit or agent activity");
+  console.log("Public watch: signed-out viewer saw the live edit and agent activity.");
 } finally {
   try{await call("Target.disposeBrowserContext",{browserContextId});}finally{ws.close();await mf.dispose();await rm(dir,{recursive:true,force:true});}
 }

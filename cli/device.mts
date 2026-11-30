@@ -107,8 +107,8 @@ async function clearDeviceCredential(host: string): Promise<void> {
   await rm(deviceFile(host),{force:true});
 }
 
-function ticketParts(verifier: string,end: number,label: string,purpose: "build"|"device") {
-  const id=createHash("sha256").update((purpose==="device"?"device-login:":"")+verifier+"."+end+"."+label).digest("hex");
+function ticketParts(verifier: string,end: number,label: string,purpose: "build"|"device"|"public-live") {
+  const id=createHash("sha256").update((purpose==="device"?"device-login:":purpose==="public-live"?"public-live:":"")+verifier+"."+end+"."+label).digest("hex");
   return {id,ticket:id+"/"+end+"/"+label};
 }
 
@@ -123,32 +123,35 @@ async function pollClaim(host: string,claimPath: string,ticket: string,verifier:
   return res;
 }
 
-function checkBuild(build: unknown): Build {
+function checkBuild(build: unknown,expectPublic=false): Build {
+  if(expectPublic && (!isRecord(build) || build.visibility!=="public"))throw Error("The host did not confirm a public watch URL. No edits were sent.");
   if(!isRecord(build) || typeof build.room!=="string" || !new RegExp("^/live/"+UUID+"$").test(build.room) || build.published!==build.room.replace("/live/","/published/") || !Array.isArray(build.agents) || build.agents.length!==2 || !build.agents.every(isGrant))throw Error("Unexpected grant response.");
   return {room:build.room,published:build.published,agents:build.agents};
 }
 
-export async function requestBuild(host: string,name: string,signal?: AbortSignal): Promise<Build> {
+export async function requestBuild(host: string,name: string,signal?: AbortSignal,publicLive=false): Promise<Build> {
+  const path="/api/builds?"+new URLSearchParams(publicLive?{name,visibility:"public"}:{name});
   const device=await loadDeviceCredential(host);
   if(device){
     if(!(device.expires>Date.now()))throw Error("Device credential expired. Run: artifact logout, then artifact login.");
-    const res=await request(host,"/api/builds?"+new URLSearchParams({name}),{method:"POST",token:device.token,signal});
+    const res=await request(host,path,{method:"POST",token:device.token,signal});
     if(res.status===401)throw Error("Device credential invalid or revoked. Run: artifact logout, then artifact login. No approval was requested.");
     if(res.status===403)throw Error("Build not permitted for this device. The device credential was kept.");
     if(res.status!==201)throw Error("Build not created (device request denied; HTTP "+res.status+").");
-    return checkBuild(await res.json());
+    return checkBuild(await res.json(),publicLive);
   }
   let res;
   if (process.env.ARTIFACT_UPLOAD_TOKEN) {
-    res=await request(host,"/api/builds?"+new URLSearchParams({name}),{method:"POST",token:process.env.ARTIFACT_UPLOAD_TOKEN,signal});
+    res=await request(host,path,{method:"POST",token:process.env.ARTIFACT_UPLOAD_TOKEN,signal});
   } else {
     const verifier=randomBytes(32).toString("hex"),end=Date.now()+600000,label=Buffer.from(name).toString("base64url");
-    const {id,ticket}=ticketParts(verifier,end,label,"build");
-    console.error("Approve on your device: "+host+"/approve/"+ticket+"\nTerminal code: "+id.slice(0,8).toUpperCase()+" (expires in 10 minutes)");
-    res=await pollClaim(host,"/api/claim/",ticket,verifier,end,signal);
+    const {id,ticket}=ticketParts(verifier,end,label,publicLive?"public-live":"build");
+    const suffix=publicLive?"-public/":"/";
+    console.error("Approve on your device: "+host+"/approve"+suffix+ticket+"\nTerminal code: "+id.slice(0,8).toUpperCase()+" (expires in 10 minutes)");
+    res=await pollClaim(host,"/api/claim"+suffix,ticket,verifier,end,signal);
   }
   if(res?.status!==201)throw Error("Build not created (approval expired, consumed, or denied; HTTP "+(res?.status ?? "none")+").");
-  return checkBuild(await res.json());
+  return checkBuild(await res.json(),publicLive);
 }
 
 export async function loginDevice(host: string,name: string,signal?: AbortSignal): Promise<DeviceCredential> {

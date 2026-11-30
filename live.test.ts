@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { mkdtemp, rm, writeFile, stat } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, readFile, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
 test("two live agents, isolated watchers, durable drafts and immutable releases",async t=>{
@@ -160,11 +160,21 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
     }
     assert.equal(await draftList(),previous,"fixed uploads must not create live drafts");
     for(const visibility of ["private","public"]){
-      const build=JSON.parse(await run(["start",visibility+" report"]));
+      const publicWatch=visibility==="private"; // Exercise both combinations of watch and release audiences.
+      const build=JSON.parse(await run(["start",visibility+" report",...(publicWatch?["--public"]:[])]));
       const draft=new URL(build.watch).pathname,latest=new URL(build.published).pathname;
       const options=visibility==="public"?["--public"]:[];
       assert.equal((await req(latest)).status,404);
       await run(["edit",build.agents[0].file],JSON.stringify({find:"",replace:"version one"}));
+      assert.equal((await req(draft)).status,publicWatch?200:303);
+      assert.equal((await req(draft+"/content")).status,publicWatch?200:404);
+      if(publicWatch){
+        assert.equal(await (await req(draft+"/content")).text(),"version one");
+        assert.match((await req(draft+"/render")).headers.get("Content-Security-Policy")!,/sandbox allow-scripts/);
+        assert.equal((await req(draft+"/workbench")).status,303);
+        assert.equal((await req(draft+"/sync","GET",{Origin:origin,Upgrade:"websocket"})).status,404);
+        for(const op of ["token","publish","edit","presence","state","versions"])assert.ok(!(await req(draft+"/"+op,["versions","state"].includes(op)?"GET":"POST",{Origin:origin})).ok);
+      }
       await run(["publish",build.watch,...options]);
       const v1=(await req(latest+"/v/1","GET",human)).headers.get("location");
       assert.ok(v1?.startsWith("/"+visibility+"/"));
@@ -200,7 +210,24 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
     assert.equal((await req("/approve/"+id+"/1000000000000/"+label,"GET",human)).status,410);
     const ok=await mf.dispatchFetch(origin+"/approve/"+ticket,{method:"POST",headers:{...human,"Content-Type":"application/x-www-form-urlencoded"},body:"code="+id.slice(0,8)});
     assert.equal(ok.status,200);
+    assert.equal((await req("/api/claim-public/"+ticket,"POST",{Authorization:"Bearer "+verifier})).status,401);
     assert.deepEqual((await Promise.all([claim(),claim()])).map(r=>r.status).sort(),[201,202]);
+  });
+
+  await t.test("one-shot public live opt-in is disclosed and distinct from private consent",async ()=>{
+    const c=cli(["start","Public rehearsal","--public"]);
+    try{
+      for(let i=0;i<150 && !c.err().includes("Terminal code:");i++)await delay(25);
+      const approval=new URL(c.err().match(/Approve on your device: (\S+)/)![1]).pathname;
+      assert.ok(approval.startsWith("/approve-public/"));
+      const code=c.err().match(/Terminal code: (\w{8})/)![1];
+      assert.equal((await req(approval)).status,303);
+      assert.match(await (await req(approval,"GET",human)).text(),/anyone/i);
+      const ok=await mf.dispatchFetch(origin+approval,{method:"POST",headers:{...human,"Content-Type":"application/x-www-form-urlencoded"},body:"code="+code});assert.equal(ok.status,200);
+      assert.equal(await c.done,0,c.err());
+      const b=JSON.parse(c.out());assert.equal((await req(new URL(b.watch).pathname)).status,200);
+      assert.equal((await req(new URL(b.published).pathname)).status,404);
+    }finally{if(c.child.exitCode===null)c.child.kill();await c.done;}
   });
 
   await t.test("machine publishing is bound to its own rooms and revocable",async ()=>{
@@ -271,7 +298,7 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
     }finally{for(const ws of watchers)ws.close();}
   });
 
-  await t.test("same-title launches stream privately by default and can opt out",async ()=>{
+  await t.test("only explicit live builds stream; default and --no-live save local files without a host",async ()=>{
     assert.equal((await req("/api/builds?name=Demo","POST",a)).status,401);
     const gate=join(dir,"release"),api=(await mf.ready).origin;
     await writeFile(join(dir,"pi"),`#!/usr/bin/env node
@@ -284,32 +311,35 @@ emit({type:"message_update",assistantMessageEvent:{type:"text_delta",delta:parti
 const t=setInterval(()=>{if(fs.existsSync(process.env.TEST_GATE)){clearInterval(t);emit({type:"message_end",message:{role:"assistant",stopReason:"stop",content:[{type:"text",text:final}]}});}},25);
 `,{mode:0o700});
     function start(label:string,flags:string[]=[]){
-      const child=spawn(process.execPath,["cli/dist/build.mjs",...flags,"Same title"],{env:{...process.env,PATH:dir+":"+process.env.PATH,ARTIFACT_UPLOAD_TOKEN:"launcher-test",ARTIFACT_ORIGIN:api,TEST_GATE:gate,BUILD_LABEL:label},stdio:["ignore","pipe","pipe"]});
+      const child=spawn(process.execPath,[resolve("cli/dist/build.mjs"),...flags,"Same title"],{cwd:dir,env:{...process.env,HOME:dir,PATH:dir+":"+process.env.PATH,ARTIFACT_UPLOAD_TOKEN:"launcher-test",ARTIFACT_ORIGIN:flags.some(f=>f.startsWith("--live"))?api:"",TEST_GATE:gate,BUILD_LABEL:label},stdio:["ignore","pipe","pipe"]});
       let stdout="",stderr="";child.stdout.on("data",s=>stdout+=s);child.stderr.on("data",s=>stderr+=s);
       const done=new Promise(resolve=>child.on("close",resolve));
       return {done,child,out:()=>stdout,err:()=>stderr};
     }
-    const builds=[start("FIRST"),start("SECOND"),start("QUIET",["--no-live"])];
+    const builds=[start("FIRST",["--live"]),start("SECOND",["--live=public"]),start("LOCAL"),start("QUIET",["--no-live"])];
     try {
       async function wait(fn:()=>boolean|Promise<boolean>){
         for(let i=0;i<200;i++){if(await fn())return;await delay(25);}
         assert.fail("Timed out waiting for launch: "+builds.map(b=>b.err()).join(" "));
       }
-      await wait(()=>builds.every(b=>b.out().includes("Published (after first release):")));
-      const paths=builds.map(b=>new URL(b.out().split("\n")[0].slice(7)).pathname);
-      assert.equal(new Set(paths).size,3);
+      await wait(()=>builds.slice(0,2).every(b=>b.out().includes("Published (after first release):")));
+      const paths=builds.slice(0,2).map(b=>new URL(b.out().split("\n")[0].slice(7)).pathname);
+      assert.equal(new Set(paths).size,2);
       const render=async (path:string)=>(await req(path+"/render","GET",human)).text();
       await wait(async()=> (await render(paths[0])).includes("main{") && (await render(paths[1])).includes("<p>"));
-      assert.doesNotMatch(await render(paths[2]),/<main|main\{/);
+      assert.equal((await req(paths[0]+"/render")).status,404);
+      assert.ok((await (await req(paths[1]+"/render")).text()).includes("<p>"));
       assert.ok(builds.every(b=>b.child.exitCode===null));
       for(const path of paths)assert.equal((await req(path.replace("/live/","/published/"))).status,404);
       await writeFile(gate,"go");
-      assert.deepEqual(await Promise.all(builds.map(b=>b.done)),[0,0,0],builds.map(b=>b.err()).join(" "));
-      for(const [i,label] of ["FIRST","SECOND","QUIET"].entries()){
-        const html=await render(paths[i]);
+      assert.deepEqual(await Promise.all(builds.map(b=>b.done)),[0,0,0,0],builds.map(b=>b.err()).join(" "));
+      for(const [i,label] of ["FIRST","SECOND","LOCAL","QUIET"].entries()){
+        const out=builds[i].out();
+        const html=i<2 ? await render(paths[i]) : await readFile(out.match(/^Local file: (.+)$/m)![1],"utf8");
+        if(i>=2)assert.doesNotMatch(out,/Watch:|Published \(after/);
         assert.ok(html.includes("<p>"+label+"</p>") && html.includes("main{"+label+"}"));
         assert.doesNotMatch(html,/<!--html:|\/\*css:/);
-        assert.deepEqual(await (await req(paths[i]+"/versions","GET",human)).json(),[]);
+        if(i<2)assert.deepEqual(await (await req(paths[i]+"/versions","GET",human)).json(),[]);
       }
     } finally {await writeFile(gate,"stop");for(const b of builds)if(b.child.exitCode===null)b.child.kill();await Promise.all(builds.map(b=>b.done));}
   });
