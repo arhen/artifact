@@ -10,7 +10,7 @@ Build HTML files locally, or watch an agent edit a live draft in your browser. A
 2. Install the released package and verify both commands. Neither check signs in or creates an artifact:
 
    ```sh
-   npm install --global https://github.com/arhen/artifact/releases/download/v0.4.0/arhen-artifact-0.4.0.tgz
+   npm install --global https://github.com/arhen/artifact/releases/download/v0.4.2/arhen-artifact-0.4.2.tgz
    artifact --help
    artifact-build --help
    ```

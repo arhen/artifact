@@ -11,6 +11,7 @@ import { origin, requestBuild, request, checked, loginDevice, logoutDevice, open
 const skill=new URL("../skills/artifact/SKILL.md",import.meta.url);
 const npmBin=process.platform==="win32"?"npm.cmd":"npm";
 const KNOWN_SKILL_SHA256=[
+  "bcfd68b6d665e6bb6d5d3c10c53099a19bb9b0890d12fd201398b068be15b716",
   "df05798fc2a0beafe4405966eb12277b69ed6ba2e6b25a6fe23bdb04cba30fbc",
   "c52373c0c95b768a8237fbc6e9b9caee6d6963942a58158c67bd681e90efc909",
   "c92785c59b52fa4e8d9312ba7be9cb781c391aa939c26b550bd341c094dcde8d",
