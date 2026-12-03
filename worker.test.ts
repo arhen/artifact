@@ -41,7 +41,7 @@ test("publish, sign in, view and download",async t=>{
   }
   assert.equal((await request(priv.replace("/private/","/public/"))).status,404);
   const frame=await (await request(pub)).text();
-  assert.match(frame,/sandbox="allow-scripts"/); assert.match(frame,/Back to Artifact<\/a>/); assert.doesNotMatch(frame,/<nav|scenery|favicon/);
+  assert.match(frame,/sandbox="allow-scripts"/); assert.match(frame,/aria-label="Back to Artifact"/); assert.doesNotMatch(frame,/<nav|scenery|favicon/);
   const preview = await request(pub+"/preview");
   assert.equal(await preview.text(),"<h1>Result</h1>");
   assert.match(preview.headers.get("Content-Security-Policy")!,/sandbox allow-scripts;/);

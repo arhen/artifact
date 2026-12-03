@@ -191,7 +191,8 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
       const third=new URL((await run(["update",family,renamed])).trim()).pathname;
       const detail=(p:string)=>req(p,"GET",human).then(r=>r.text());
       assert.match(await detail(path),new RegExp('src="'+third+'/preview"'));
-      assert.match(await detail(path),/<select name="version">/);
+      assert.match(await detail(path),/popovertarget="versions"/);
+      assert.ok((await detail(path)).includes(`href="${first}"`));
       assert.match(await detail(path+"?version="+first.split("/").pop()),new RegExp('src="'+first+'/preview"'));
       assert.notEqual((await cli(["delete",family]).done),0,"Latest is not a deletion target");
       await run(["delete",family+"?version="+third.split("/").pop()]);

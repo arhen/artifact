@@ -1,5 +1,5 @@
 import { esc, fileCard, publicHead, type Card } from "./metadata.ts";
-import { archiveDocument, isArchive, mark, returnBanner, type Shelf } from "./archive.ts";
+import { archiveDocument, editionBar, editionStyle, isArchive, mark, returnBanner, type Shelf } from "./archive.ts";
 
 export const configuredOwner = (env: Env) => /^[1-9]\d{0,19}$/.test(env.OWNER_GITHUB_ID ?? "");
 const MAX = 8 * 1024 * 1024;
@@ -20,7 +20,7 @@ function reply(body: BodyInit | null, status = 200, headers: Record<string,strin
   return new Response(body,{status,headers:{"Cache-Control":"private, no-store","Content-Security-Policy":baseCSP,"Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin",...headers}});
 }
 function viewer(title: string, src: string|null, hosted: boolean, overlay = "", tools = "", card?:Card) {
-  return reply(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(card?.title ?? title)}</title>${card?publicHead(card):'<meta name="robots" content="noindex, nofollow, nosnippet">'}<style>html,body,iframe{margin:0;width:100%;height:100%;border:0}body{display:flex;flex-direction:column}main{position:relative;flex:1;min-height:0}iframe{display:block}.edition-picker{margin:0;padding:.4rem clamp(.5rem,4vw,4.4rem);display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font:inherit;background:Canvas;color:CanvasText}.edition-picker select,.edition-picker button{font:inherit;min-height:2rem;max-width:100%}</style></head><body>${hosted ? returnBanner : ""}${tools}<main>${src?`<iframe id="preview" sandbox="allow-scripts" title="${esc(title)}" src="${esc(src)}"></iframe>`:`<h1>${esc(title)}</h1><p>Download this edition to open it.</p>`}${overlay}</main></body></html>`,200,{"Content-Type":"text/html; charset=utf-8",...(!card?{"X-Robots-Tag":"noindex, nofollow, nosnippet"}:{})});
+  return reply(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(card?.title ?? title)}</title>${card?publicHead(card):'<meta name="robots" content="noindex, nofollow, nosnippet">'}<style>html,body,iframe{margin:0;width:100%;height:100%;border:0}body{display:flex;flex-direction:column}main{position:relative;flex:1;min-height:0}iframe{display:block}${tools?editionStyle:""}</style></head><body>${tools ? editionBar(esc(card?.title ?? title),tools,hosted) : hosted ? returnBanner : ""}<main>${src?`<iframe id="preview" sandbox="allow-scripts" title="${esc(title)}" src="${esc(src)}"></iframe>`:`<h1>${esc(title)}</h1><p>Download this edition to open it.</p>`}${overlay}</main></body></html>`,200,{"Content-Type":"text/html; charset=utf-8",...(!card?{"X-Robots-Tag":"noindex, nofollow, nosnippet"}:{})});
 }
 function page(title: string, body: string, shelf?: Shelf) {
   return reply(shelf ? archiveDocument(esc(title),body,shelf) : `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · Artifacts</title>
@@ -164,12 +164,20 @@ async function fileViewer(env:Env,obj:R2Object,url:URL,name:string,controls:stri
   const card=obj.key.startsWith("public/") ? await fileCard(env,obj,url,name,type) : undefined;
   return viewer(name,type?"/"+obj.key+"/preview":null,hosted,"",controls,card);
 }
+const dateLabel=new Intl.DateTimeFormat("en-US",{month:"short",day:"numeric",year:"numeric",timeZone:"UTC"});
 function editionControls(action:string,group:R2Object[],version:string|null,obj:R2Object){
-  const options=group.map(o=>{
-    const id=o.key.split("/")[1];
-    return `<option value="${id}"${id===version?" selected":""}>${editionDate(o).replace("T"," ").replace("Z"," UTC")} · ${id.slice(0,8)}</option>`;
+  const latest=!version || version==="latest";
+  const status=latest?"Latest":obj.key===group[0].key?"Pinned":"Earlier";
+  let lastDay="";
+  const links=group.map(o=>{
+    const date=editionDate(o),id=o.key.split("/")[1];
+    const day=dateLabel.format(new Date(date)),heading=day!==lastDay?`<h3>${day} · UTC</h3>`:"";
+    lastDay=day;
+    return `${heading}<a href="/${esc(o.key)}"${version===id?' aria-current="page"':""}><time datetime="${esc(date)}">${esc(date.slice(11,19))}</time>${version===id?"<small>Viewing</small>":o===group[0]?"<small>Newest</small>":""}</a>`;
   }).join("");
-  return `<form class="edition-picker" action="${action}" method="get"><label>Version <select name="version"><option value="latest">Latest</option>${options}</select></label> <button>View</button> · <a href="/${obj.key}/download">Download this version</a></form>`;
+  return `<button type="button" class="edition-trigger" popovertarget="versions" aria-label="Version history: ${status}"><span><b>${status} version</b><i>Versions</i><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span></button>
+<section id="versions" class="edition-history" popover aria-labelledby="versions-title"><h2 id="versions-title">Version history</h2><a class="follow" href="${esc(action)}"${latest?' aria-current="page"':""}>Open latest version${latest?" <small>Viewing</small>":""}</a>${links}</section>
+<a class="edition-download" href="/${esc(obj.key)}/download" aria-label="Download this version" title="Download this version"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/></svg><span>Download</span></a>`;
 }
 async function deviceFiles(req: Request,env: Env,url: URL,id?:string) {
   const device=await deviceBearer(req,env);
