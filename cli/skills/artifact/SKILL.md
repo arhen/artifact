@@ -1,9 +1,18 @@
 ---
 name: artifact
-description: Build HTML artifacts locally or, on request, let the user watch a live draft. Upload or publish with the Artifact CLI.
+description: Edit and version existing artifacts in place, or create a new HTML artifact. Use for revisions, fixes, uploads, live drafts and publishing.
 ---
 
+**Revision rule: same artifact, next version.** “Edit”, “fix”, “revise” and follow-ups on the same artifact are not requests for a new build. Reuse the file, artifact URL or room already in the conversation. If the target is unclear, check the workspace or `artifact files`; if still unclear, ask. Do not create a new file, a `-v2.html` copy, a new room, or a replacement upload.
+
+- **Local file:** edit the existing path in place. Do not run `artifact-build` or upload unless asked.
+- **Uploaded file:** edit the existing source, then use `artifact update URL FILE` when asked to update the hosted artifact. Keep its name, visibility and Latest URL. Give the user that Latest URL; use a pinned URL only for a specific edition.
+- **Live draft:** use the existing grants, or `artifact open WATCH_URL` to reopen the same room. Edit there; when publication is requested, publish from that room. Do not run `artifact start`.
+- **Cannot update?** If access is denied, the CLI/host lacks versioning, or the source cannot be located, stop and explain. Never fall back to creating a new artifact. Create a separate copy only when the user explicitly asks for one. Delete an exact edition only on explicit request, never to tidy the library.
+
 For a new build, unless the user already chose a mode, ask: **“Build locally (default), start a private live draft only you can watch, or start a public live draft anyone with the URL can watch?”** A request to publish the final document publicly is not consent to show unfinished work publicly. If the user asks for live but does not specify the audience, ask who should be able to watch. If no answer is available, stay local. For an existing finished file requested for upload, skip this build question.
+
+**Link previews:** Give every HTML artifact a descriptive `<title>`, a concise `<meta name="description">`, and a visible heading. Summarize what the artifact tells its reader, not its filename or build process. Keep these current when revising. If a public cover is already available on this host, use its public image preview URL in `og:image` and describe it in `og:image:alt`. Never publish a private image just to make a card.
 
 **Local:** Create and check the file in the workspace. Do not call `artifact start` or create a room. If the user requested an upload and chose visibility, run `artifact upload FILE` for private or `artifact upload FILE --public` for public. Otherwise ask whether to upload privately, upload publicly, or keep the file local. Returning a local path needs no host or sign-in.
 

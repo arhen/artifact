@@ -6,11 +6,12 @@ import { createHash } from "node:crypto";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { origin, requestBuild, request, checked, loginDevice, logoutDevice, openDevice, parseFileUuid, parseRoomUuid, publishDevice, shareDevice, makePublicDevice, uploadDevice, type Build } from "./device.mjs";
+import { origin, requestBuild, request, checked, loginDevice, logoutDevice, openDevice, parseFileUuid, parseRoomUuid, publishDevice, shareDevice, makePublicDevice, editionTarget, listFiles, deleteFile, uploadDevice, type Build } from "./device.mjs";
 
 const skill=new URL("../skills/artifact/SKILL.md",import.meta.url);
 const npmBin=process.platform==="win32"?"npm.cmd":"npm";
 const KNOWN_SKILL_SHA256=[
+  "df05798fc2a0beafe4405966eb12277b69ed6ba2e6b25a6fe23bdb04cba30fbc",
   "c52373c0c95b768a8237fbc6e9b9caee6d6963942a58158c67bd681e90efc909",
   "c92785c59b52fa4e8d9312ba7be9cb781c391aa939c26b550bd341c094dcde8d",
 ];
@@ -131,7 +132,7 @@ async function writeGrants(host: string,b: Build) {
 }
 
 function help() {
-  console.log("artifact login [device name] | logout | start TITLE [--public] | open WATCH_URL | publish WATCH_URL [--public] | upload FILE [--public] | share PRIVATE_URL [--expires-in HOURS|--no-expiry] | make-public PRIVATE_URL | state GRANT_FILE | edit GRANT_FILE < patch.json | presence GRANT_FILE < activity.json | setup [pi claude codex | none] | uninstall [--remove-skills|--keep-skills] | skill");
+  console.log("artifact login [device name] | logout | start TITLE [--public] | open WATCH_URL | publish WATCH_URL [--public] | upload FILE [--public] | files | update EDITION_URL FILE | delete EDITION_URL | share PRIVATE_URL [--expires-in HOURS|--no-expiry] | make-public PRIVATE_URL | state GRANT_FILE | edit GRANT_FILE < patch.json | presence GRANT_FILE < activity.json | setup [pi claude codex | none] | uninstall [--remove-skills|--keep-skills] | skill");
 }
 
 async function main() {
@@ -181,6 +182,16 @@ async function main() {
     const {agents}=await writeGrants(host,b);
     console.log(JSON.stringify({watch:host+b.room,published:host+b.published,agents},null,2));
     return;
+  }
+  if(command==="files" && !args.length){
+    console.log(JSON.stringify(await listFiles(host),null,2));return;
+  }
+  if(command==="delete" && args.length===1){
+    const {id,scope}=await editionTarget(host,args[0]);await deleteFile(host,id,scope);console.log("Deleted edition.");return;
+  }
+  if(command==="update" && args.length===2){
+    const edition=await editionTarget(host,args[0],true);
+    console.log((await uploadDevice(host,args[1],"private",undefined,edition)).url);return;
   }
   if(command==="upload"){
     const pub=args.includes("--public"),rest=args.filter(a=>a!=="--public");

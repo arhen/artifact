@@ -21,7 +21,15 @@ On an enrolled machine, upload a finished file directly. Neither command creates
 artifact upload report.html           # fixed private URL
 artifact upload report.html --public  # fixed public URL
 ```
-Uploading revised bytes (even under the same filename) creates a **new** fixed URL. Older URLs keep serving the original bytes. Only Live has a mutable draft.
+The library shows one row per filename, uploading device and visibility. The Latest URL stays the same; the version dropdown opens earlier editions. Upload and update print the pinned edition URL on stdout and the Latest link on stderr. Old edition and preview-share URLs never silently switch to new content.
+
+```sh
+artifact files                           # this device’s editions, newest first
+artifact update "$LATEST_URL" revised.html # same artifact name and visibility
+artifact delete "$EDITION_URL"           # permanently remove this edition only
+```
+
+Use the exact URL from `artifact files` for deletion. The next surviving edition becomes latest; deleting the last removes the library row. You cannot delete another device’s files, or old files without matching device ownership. For changes to a live-room publication, reopen the existing watch URL and publish from that room instead.
 
 For your machine’s private file or snapshot:
 ```sh

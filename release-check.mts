@@ -15,9 +15,9 @@ try{
   execFileSync("npm",["install","--prefix",dir,"--no-audit","--no-fund",join(dir,pkg.filename)],{env});
   const bin=join(dir,"node_modules","@arhen","artifact");
   const help=execFileSync(process.execPath,[join(bin,"dist/artifact.mjs"),"--help"],{encoding:"utf8"});
-  for(const command of ["login","start","open","upload","publish","logout","uninstall"])assert.ok(help.includes(command),command+" missing from CLI help");
+  for(const command of ["login","start","open","upload","files","update","delete","publish","logout","uninstall"])assert.ok(help.includes(command),command+" missing from CLI help");
   const cli=(...args:string[])=>execFileSync(join(dir,"node_modules",".bin","artifact"),args,{env,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
-  const skill=cli("skill");assert.match(skill,/name: artifact/);
+  const skill=cli("skill");assert.match(skill,/name: artifact/);assert.match(skill,/same artifact, next version/);assert.match(skill,/artifact update URL FILE/);
   const files=[".pi/agent",".claude",".agents"].map(root=>join(home,root,"skills","artifact","SKILL.md"));
   assert.match(cli("setup"),/No skill installed/);
   assert.match(cli("setup","none"),/Skipped/);

@@ -1,3 +1,5 @@
+import socialImage from "./brand/social-card.png?inline";
+import { cardPath } from "./metadata.ts";
 import client,{clientPath} from "virtual:live-client";
 import { isArchive } from "./archive.ts";
 import { pairing, devicePairing } from "./approval.ts";
@@ -80,7 +82,7 @@ async function devicesPage(req: Request,env: Env,url: URL) {
     const action = (d.revoked || !(d.expires > now)) ? "" : `<form method="post" action="/private/devices/${esc(sid)}/revoke"><button>Revoke</button></form>`;
     return `<li><strong>${esc(String(d.name))}</strong> · created ${esc(new Date(d.created).toISOString())} · expires ${esc(new Date(d.expires).toISOString())} · <code>${esc(sid.slice(0,12))}…</code> · ${status} ${action}</li>`;
   }).join("");
-  const body = `<p>Machine sign-ins last 90 days. A trusted machine can create drafts and publish its own drafts privately or publicly without more approvals. It can also directly create private or public files, manage preview links and move its own private items to Public. It cannot share or delete others.</p>`
+  const body = `<p>Machine sign-ins last 90 days. A trusted machine can create drafts and publish its own drafts privately or publicly without more approvals. It can also list its own files, upload and delete individual editions, manage preview links and move its own private items to Public. It cannot share or delete others.</p>`
     +`<p>Revoking stops new drafts, renewals, uploads and publishes for that machine. Outstanding room grants finish their hour.</p>`
     +(rows ? `<ul>${rows}</ul>` : `<p>No devices yet.</p>`)
     +`<p><a href="/private">Private library</a></p>`;
@@ -89,6 +91,10 @@ async function devicesPage(req: Request,env: Env,url: URL) {
 
 async function handle(req: Request,env: Env) {
   const url = new URL(req.url), p=url.pathname, method=req.method;
+  if(p===cardPath && (method==="GET" || method==="HEAD")){
+    const bytes=method==="HEAD"?null:Uint8Array.from(atob(socialImage.split(",")[1]),c=>c.charCodeAt(0));
+    return reply(bytes,200,{"Content-Type":"image/png","Cache-Control":"public, max-age=31536000, immutable"});
+  }
   if (p.startsWith("/approve/") || p.startsWith("/api/claim/") || p.startsWith("/approve-public/") || p.startsWith("/api/claim-public/")) return pairing(req,env,url,createBuild);
   if (p.startsWith("/approve-device/") || p.startsWith("/api/claim-device/")) return devicePairing(req,env,url);
   if (p==="/api/device/logout") {
@@ -234,10 +240,17 @@ async function handle(req: Request,env: Env) {
   const hosted=isArchive(env), title=decodeURIComponent(obj.customMetadata?.name ?? "Draft"), visibility=draftVisibility(obj);
   const marker=(op==="" && visibility==="public") ? ' data-public-watch="1"' : "";
   const overlay=`<style>#live-presence{position:absolute;inset:0;z-index:2147483647;pointer-events:none;font:600 13px/1.4 system-ui,sans-serif}#pins{position:absolute;inset:0;overflow:hidden;pointer-events:none}.pin{position:absolute;left:0;top:0;color:#fff;background:var(--ink,#334155);padding:2px 7px;border-radius:0 4px 4px;transform:translateY(9px);white-space:nowrap;max-width:40vw}@media(prefers-reduced-motion:no-preference){.pin{transition:transform 70ms linear}}.pin:before{content:"";position:absolute;left:0;top:-9px;width:8px;height:10px;background:inherit;clip-path:polygon(0 0,100% 100%,0 100%)}#live-status{position:absolute;top:12px;left:12px;display:flex;flex-direction:column;gap:6px;max-width:min(320px,80vw)}#live-status:empty{display:none}.live-agent{background:#111c;color:#fff;border-left:3px solid var(--ink,#38bdf8);padding:4px 8px;border-radius:4px}#live-conn{position:absolute;bottom:12px;left:12px;background:#000a;color:#fff;padding:2px 8px;border-radius:4px;display:none}</style><div id="live-presence"${marker}><div id="pins" aria-hidden="true"></div><div id="live-status" role="status"></div><div id="live-conn"></div></div><script src="${clientPath}" defer></script>`;
-  const res=op==="workbench" ? page(title,workspace(id,hosted,visibility),hosted ? "live" : undefined) : viewer(title,p+"/content",hosted,overlay);
+  const res=op==="workbench" ? page(title,workspace(id,hosted,visibility),hosted ? "live" : undefined) : viewer(title,p+"/content",hosted,overlay,"",publicWatch?{title,description:"Watch live edits to "+title+" on Artifact.",url:url.origin+p}:undefined);
   res.headers.set("Content-Security-Policy",res.headers.get("Content-Security-Policy")+"; script-src 'self'; connect-src 'self' "+url.origin.replace(/^http/,"ws"));
   return res;
 }
 export default {async fetch(req: Request,env: Env) {
-  try {return await handle(req,env);} catch {return reply("Live workspace unavailable. Try again.",503);}
+  try {
+    if(req.method==="HEAD" && /^\/(?:public|published|live)\//.test(new URL(req.url).pathname) && !req.headers.has("Upgrade")){
+      const get=await handle(new Request(req.url,{headers:req.headers}),env);
+      await get.body?.cancel();
+      return new Response(null,{status:get.status,headers:get.headers});
+    }
+    return await handle(req,env);
+  } catch {return reply("Live workspace unavailable. Try again.",503);}
 }};

@@ -133,11 +133,11 @@ export async function devicePairing(req: Request,env: Env,url: URL) {
   if (!await owner(req,env)) return req.method==="GET" ? redirect("/auth/login?next="+encodeURIComponent(url.pathname)) : reply("Not authorized.",403);
   const shelf = isArchive(env) ? "live" : undefined;
   const consent = `<div class="measure"><p>Machine sign-in request: <strong>${esc(name)}</strong></p>`
-    +`<p>Approved, this machine can create drafts and publish its own drafts privately or publicly without more approvals. It can also directly create private or public files, manage preview links and move its own private items to Public. It cannot share or delete others, read your other private files, or change this library.</p>`
+    +`<p>Approved, this machine can create drafts and publish its own drafts privately or publicly without more approvals. It can also list its own files, upload and delete individual editions, manage preview links and move its own private items to Public. It cannot share or delete others, read your other private files, or change this library.</p>`
     +`<form method="post"><label>8-character code from your terminal<input name="code" required minlength="8" maxlength="8" pattern="[a-fA-F0-9]{8}" spellcheck="false" autocomplete="off"></label><div class="actions"><button>Approve this machine</button><a href="/private/devices">Cancel</a></div></form>`
     +`<p class="meta">Approve only if you started this request. Sign-in lasts 90 days and can be revoked at any time.</p></div>`;
   const plain = `<p>Machine sign-in request: <strong>${esc(name)}</strong></p>`
-    +`<p>Approved, this machine can create drafts and publish its own drafts privately or publicly without more approvals. It can also directly create private or public files, manage preview links and move its own private items to Public. It cannot share or delete others, read your other private files, or change this library.</p>`
+    +`<p>Approved, this machine can create drafts and publish its own drafts privately or publicly without more approvals. It can also list its own files, upload and delete individual editions, manage preview links and move its own private items to Public. It cannot share or delete others, read your other private files, or change this library.</p>`
     +`<form method="post"><label>Enter the 8-character code shown in your terminal <input name="code" required minlength="8" maxlength="8" autocomplete="off"></label> <button>Approve this machine</button></form><p>To decline, close this page.</p>`;
   if (req.method==="GET") return page("Approve this machine?",shelf ? consent : plain,shelf);
   if (req.method!=="POST" || req.headers.get("Origin")!==url.origin) return reply("Not permitted.",403);

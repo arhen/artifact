@@ -10,7 +10,7 @@ Build HTML files locally, or watch an agent edit a live draft in your browser. A
 2. Install the released package and verify both commands. Neither check signs in or creates an artifact:
 
    ```sh
-   npm install --global https://github.com/arhen/artifact/releases/download/v0.3.0/arhen-artifact-0.3.0.tgz
+   npm install --global https://github.com/arhen/artifact/releases/download/v0.4.0/arhen-artifact-0.4.0.tgz
    artifact --help
    artifact-build --help
    ```
@@ -19,6 +19,8 @@ Build HTML files locally, or watch an agent edit a live draft in your browser. A
 
 3. Install the skill for the harness you’re running in: `artifact setup pi`, `artifact setup claude`, or `artifact setup codex`. Skip this for a CLI-only install. Setup preserves existing skills; if it reports **Kept existing**, don’t overwrite that file. Tell the user to reload their harness.
 4. Stop here for local use. If the user also wants uploads or live drafts, use their chosen host for `ARTIFACT_ORIGIN` and have them approve `artifact login` in their own browser. Never ask for credentials in chat.
+
+**Editing an existing artifact?** Edit its existing local file, then use `artifact update URL FILE` to make a new hosted version, or `artifact open WATCH_URL` for an existing live draft. Do not start a new artifact. If the installed CLI or host does not support the update command, stop rather than uploading a duplicate.
 
 After installation, follow the [agent skill](cli/skills/artifact/SKILL.md) to build an artifact. See the [CLI reference](cli/README.md) for updates and uninstall instructions.
 
@@ -54,6 +56,8 @@ Approve the machine as the GitHub owner. It can then manage its own work for 90 
 | Public live | Anyone with the URL. Viewers cannot edit. |
 
 When the work is ready, choose **private**, **public**, or **neither**. Publishing a snapshot does not change who can watch the live draft.
+
+**Link previews:** Public artifact pages serve their own Open Graph and Twitter metadata. For HTML, write a descriptive title and summary near the start of the document; existing reports can also use their first heading and paragraph. To use a custom cover, set `og:image` to a public raster image’s `/public/<id>/preview` URL on this host. Otherwise links use the built-in Artifact card. Private and secret-share links do not publish content previews.
 
 For an existing private item, **Share preview** gives someone a revocable link to that item only. **Move to Public** lists it for everyone and retires the private URL and its preview links.
 

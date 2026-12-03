@@ -10,6 +10,7 @@ interface Env {
   GITHUB_CLIENT_SECRET: string;
   SESSION_SECRET?: string;
 }
+declare module "*.png?inline" { const url:string; export default url; }
 declare module "virtual:preview-geometry" {
   const script: string;
   export default script;

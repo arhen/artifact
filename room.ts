@@ -88,13 +88,17 @@ export class LiveRoom extends YServer {
     }
     if (op.startsWith("published")) {
       const n = op.split("/")[1];
-      const row = n ? this.db.exec<{path:string}>("SELECT path FROM versions WHERE n=?",Number(n)).toArray()[0] : this.db.exec<{path:string}>("SELECT path FROM versions ORDER BY n DESC LIMIT 1").toArray()[0];
-      if(row?.path.startsWith("/private/")){
-        const moved=row.path.replace("/private/","/public/");
-        if(await this.env.FILES.head(moved.slice(1)))return redirect(moved);
-        if(req.headers.get("X-Owner")!=="yes")return redirect("/auth/login?next="+encodeURIComponent("/published/"+this.name+(n?"/v/"+n:"")));
+      const rows = n ? this.db.exec<{path:string}>("SELECT path FROM versions WHERE n=?",Number(n)) : this.db.exec<{path:string}>("SELECT path FROM versions ORDER BY n DESC");
+      for(const row of rows){
+        if(row.path.startsWith("/private/")){
+          const moved=row.path.replace("/private/","/public/");
+          if(await this.env.FILES.head(moved.slice(1)))return redirect(moved);
+        }
+        if(!await this.env.FILES.head(row.path.slice(1)))continue;
+        if(row.path.startsWith("/private/") && req.headers.get("X-Owner")!=="yes")return redirect("/auth/login?next="+encodeURIComponent("/published/"+this.name+(n?"/v/"+n:"")));
+        return redirect(row.path);
       }
-      return row ? redirect(row.path) : reply("Not published.",404);
+      return reply("Not published.",404);
     }
 
     let agent, key;
@@ -127,6 +131,7 @@ export class LiveRoom extends YServer {
         const key = body.visibility+"/"+crypto.randomUUID();
         const devTag = req.headers.get("X-Device");
         const meta: Record<string,string> = /^[0-9a-f]{64}$/.test(devTag ?? "") ? {name:(req.headers.get("X-Draft-Name") || "Draft")+".html",device:devTag as string} : {name:(req.headers.get("X-Draft-Name") || "Draft")+".html"};
+        meta.room=this.name;
         await this.env.FILES.put(key,source,{customMetadata:meta});
         this.db.exec("INSERT INTO versions(path) VALUES (?)","/"+key);
         const {n} = this.db.exec("SELECT last_insert_rowid() AS n").one();

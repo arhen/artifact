@@ -12,7 +12,7 @@ async function main() {
   if(args[0]?.startsWith("--") && args[0]!=="--help")throw Error("Unknown build option. See artifact-build --help.");
   const brief=args.join(" ").trim();
   if (!brief || brief==="--help") {
-    console.log('Usage: artifact-build [--no-live | --live | --live=public] "What to create"\nDefault: build locally. --live lets the owner watch; --live=public lets anyone with the URL watch. Neither mode publishes automatically.');
+    console.log('Usage: artifact-build [--no-live | --live | --live=public] "What to create"\nNew artifacts only. For revisions, edit the existing file or use artifact update / artifact open.\nDefault: build locally. --live lets the owner watch; --live=public lets anyone with the URL watch. Neither mode publishes automatically.');
     if (!brief) process.exitCode=1;
     return;
   }
@@ -46,7 +46,7 @@ async function main() {
   const run=async (name:string,i:number)=>{
     const token=build?.agents[i].token ?? "";
     const target=i===0?"artifact":"canvas",marker=anchors[i];
-    const task=i===0?"Create the semantic HTML content and any inline JavaScript inside main#artifact. Return only the fragment, no wrapper or style tag. Use standard semantic elements that a separate stylesheet can target.":"Write only CSS for the requested artifact. Another agent is writing semantic HTML in main#artifact inside body#canvas. Style semantic elements and responsive layouts; do not rely on invented classes. No style tags.";
+    const task=i===0?"Create the semantic HTML content and any inline JavaScript inside main#artifact. Return only the fragment, no wrapper or style tag. Start with a descriptive h1 and a short paragraph summarizing what the reader will learn; these also provide the link preview. Use standard semantic elements that a separate stylesheet can target.":"Write only CSS for the requested artifact. Another agent is writing semantic HTML in main#artifact inside body#canvas. Style semantic elements and responsive layouts; do not rely on invented classes. No style tags.";
     let buffer="",written="",last=0,finalText: string | undefined;
     const presence=(status: string)=>post(room+"/presence",token,{target,status});
     if(live)await presence("Starting "+name.toLowerCase());

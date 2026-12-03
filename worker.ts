@@ -1,9 +1,11 @@
+import { esc, fileCard, publicHead, type Card } from "./metadata.ts";
 import { archiveDocument, isArchive, mark, returnBanner, type Shelf } from "./archive.ts";
 
 export const configuredOwner = (env: Env) => /^[1-9]\d{0,19}$/.test(env.OWNER_GITHUB_ID ?? "");
 const MAX = 8 * 1024 * 1024;
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const route = new RegExp("^/(public|private)/(" + uuid + ")(/preview|/download)?$");
+const seriesRoute=/^\/(public|private)\/series\/([a-f0-9]{64})$/;
 const shareRead = new RegExp("^/s/([0-9a-fA-F]{1,128})(/preview|/download)?$");
 const shareManage = new RegExp("^/private/(" + uuid + ")/shares$");
 const shareRevoke = new RegExp("^/shares/([0-9a-f]{64})/revoke$");
@@ -11,15 +13,14 @@ const shareTarget = new RegExp("^private/" + uuid + "$");
 const shareDeny = () => reply("Not found.",404);
 const shareTTL: Record<string,number> = {seconds:1000,minutes:60000,hours:3600000,days:86400000,weeks:604800000};
 const encoder = new TextEncoder();
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]!);
 const baseCSP = "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const sandbox = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 const mime = new Map(Object.entries({html:"text/html",htm:"text/html",txt:"text/plain",md:"text/plain",json:"text/plain",csv:"text/plain",svg:"image/svg+xml",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",gif:"image/gif",webp:"image/webp"}));
 function reply(body: BodyInit | null, status = 200, headers: Record<string,string> = {}) {
   return new Response(body,{status,headers:{"Cache-Control":"private, no-store","Content-Security-Policy":baseCSP,"Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin",...headers}});
 }
-function viewer(title: string, src: string, hosted: boolean, overlay = "") {
-  return reply(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>html,body,iframe{margin:0;width:100%;height:100%;border:0}body{display:flex;flex-direction:column}main{position:relative;flex:1;min-height:0}iframe{display:block}</style><body>${hosted ? returnBanner : ""}<main><iframe id="preview" sandbox="allow-scripts" title="${esc(title)}" src="${esc(src)}"></iframe>${overlay}</main></body></html>`,200,{"Content-Type":"text/html; charset=utf-8"});
+function viewer(title: string, src: string|null, hosted: boolean, overlay = "", tools = "", card?:Card) {
+  return reply(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(card?.title ?? title)}</title>${card?publicHead(card):'<meta name="robots" content="noindex, nofollow, nosnippet">'}<style>html,body,iframe{margin:0;width:100%;height:100%;border:0}body{display:flex;flex-direction:column}main{position:relative;flex:1;min-height:0}iframe{display:block}.edition-picker{margin:0;padding:.4rem clamp(.5rem,4vw,4.4rem);display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font:inherit;background:Canvas;color:CanvasText}.edition-picker select,.edition-picker button{font:inherit;min-height:2rem;max-width:100%}</style></head><body>${hosted ? returnBanner : ""}${tools}<main>${src?`<iframe id="preview" sandbox="allow-scripts" title="${esc(title)}" src="${esc(src)}"></iframe>`:`<h1>${esc(title)}</h1><p>Download this edition to open it.</p>`}${overlay}</main></body></html>`,200,{"Content-Type":"text/html; charset=utf-8",...(!card?{"X-Robots-Tag":"noindex, nofollow, nosnippet"}:{})});
 }
 function page(title: string, body: string, shelf?: Shelf) {
   return reply(shelf ? archiveDocument(esc(title),body,shelf) : `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · Artifacts</title>
@@ -42,7 +43,7 @@ async function owner(req: Request, env: Env) {
   return !!(configuredOwner(env) && sessionReady(env) && m && Number(m[1]) > Date.now() && await hash(m[2]) === await hash(await signature(env.SESSION_SECRET,env.OWNER_GITHUB_ID+":"+m[1])));
 }
 const livePath = new RegExp("^(?:/live(?:/"+uuid+"(?:/workbench)?)?|/published/"+uuid+"(?:/v/[1-9][0-9]{0,8})?)$");
-const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || /^\/approve-public\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || p === "/private/devices" || /^\/approve-device\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || shareManage.test(p ?? "") || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
+const safeNext = (p: string | null) => /^\/approve\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || /^\/approve-public\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || livePath.test(p ?? "") || p === "/private" || p === "/private/devices" || /^\/approve-device\/[a-f0-9]{64}\/\d{13}\/[A-Za-z0-9_-]{1,430}$/.test(p ?? "") || /^\/private\/series\/[a-f0-9]{64}(?:\?version=(?:latest|[a-f0-9-]{36}))?$/.test(p ?? "") || shareManage.test(p ?? "") || (p?.startsWith("/private/") && route.test(p)) ? p! : "/private";
 async function auth(req: Request, url: URL, env: Env) {
   if (!configuredOwner(env) || !sessionReady(env) || !env.PUBLIC_ORIGIN || url.origin!==env.PUBLIC_ORIGIN || !env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return reply("GitHub sign-in is not configured.",503);
   const callback = env.PUBLIC_ORIGIN+"/auth/callback";
@@ -101,6 +102,9 @@ async function upload(req: Request, url: URL, env: Env) {
   const name = url.searchParams.get("name") || "";
   const scope = url.searchParams.get("visibility") ?? "private";
   if (!["public","private"].includes(scope) || !name.trim() || encoder.encode(name).length > 180 || /[\x00-\x1f\x7f/\\]/.test(name)) return reply("Use a filename (max 180 bytes) and visibility public or private.",400);
+  return storeEdition(req,url,env,scope,encodeURIComponent(name),devDigest);
+}
+async function storeEdition(req: Request,url: URL,env: Env,scope: string,name: string,device?: string) {
   if (Number(req.headers.get("Content-Length")) > MAX) return reply("Limit: 8 MiB.",413);
   const reader = req.body?.getReader();
   if (!reader) return reply("File body required.",400);
@@ -113,13 +117,92 @@ async function upload(req: Request, url: URL, env: Env) {
     chunks.push(value);
   }
   const key = scope+"/"+crypto.randomUUID();
-  await env.FILES.put(key,await new Blob(chunks).arrayBuffer(),{customMetadata:devDigest ? {name:encodeURIComponent(name),device:devDigest} : {name:encodeURIComponent(name)}});
-  return reply(JSON.stringify({url:url.origin+"/"+key,visibility:scope}),201,{"Content-Type":"application/json",Location:url.origin+"/"+key});
+  await env.FILES.put(key,await new Blob(chunks).arrayBuffer(),{customMetadata:device ? {name,device} : {name}});
+  return reply(JSON.stringify({url:url.origin+"/"+key,visibility:scope,latest:url.origin+"/"+scope+"/series/"+await hash(fileFamily(device,name))}),201,{"Content-Type":"application/json",Location:url.origin+"/"+key});
+}
+async function* editions(env: Env,scope: string) {
+  let cursor: string | undefined;
+  do {
+    const batch: R2Objects=await env.FILES.list({prefix:scope+"/",limit:1000,include:["customMetadata"],cursor});
+    for(const obj of batch.objects)if(route.test("/"+obj.key))yield obj;
+    cursor=batch.truncated ? batch.cursor : undefined;
+  }while(cursor);
+}
+const editionDate=(o:R2Object)=>o.customMetadata?.editionDate ?? o.uploaded.toISOString();
+const newest=(a:R2Object,b:R2Object)=>editionDate(b).localeCompare(editionDate(a)) || b.key.localeCompare(a.key);
+function fileFamily(device:string|undefined,name:string){return JSON.stringify(["file",device ?? "",name]);}
+function family(obj:R2Object){
+  const m=obj.customMetadata;
+  return m?.room ? JSON.stringify(["room",m.room]) : fileFamily(m?.device,m?.name ?? obj.key);
+}
+async function families(env:Env,scope:string){
+  // ponytail: scan metadata for legacy editions; index families on write when library size warrants it.
+  const groups=new Map<string,R2Object[]>();
+  for await(const obj of editions(env,scope)){
+    const id=family(obj),group=groups.get(id);
+    if(group)group.push(obj);else groups.set(id,[obj]);
+  }
+  for(const group of groups.values())group.sort(newest);
+  return groups;
+}
+async function editionPage(origin:string,scope:string,id:string,version:string|null,env:Env,hosted:boolean){
+  const groups=await families(env,scope);
+  for(const [key,group] of groups){
+    if(await hash(key)!==id)continue;
+    const selected=!version || version==="latest" ? group[0] : group.find(o=>o.key===scope+"/"+version);
+    if(!selected)break;
+    const name=decodeURIComponent(selected.customMetadata?.name ?? selected.key);
+    const action="/"+scope+"/series/"+id;
+    const controls=editionControls(action,group,version,selected);
+    const canonical=version && version!=="latest" ? "/"+selected.key : action;
+    return fileViewer(env,selected,new URL(canonical,origin),name,controls,hosted);
+  }
+  return reply("Edition not found.",404);
+}
+async function fileViewer(env:Env,obj:R2Object,url:URL,name:string,controls:string,hosted:boolean){
+  const type=previewType(obj);
+  const card=obj.key.startsWith("public/") ? await fileCard(env,obj,url,name,type) : undefined;
+  return viewer(name,type?"/"+obj.key+"/preview":null,hosted,"",controls,card);
+}
+function editionControls(action:string,group:R2Object[],version:string|null,obj:R2Object){
+  const options=group.map(o=>{
+    const id=o.key.split("/")[1];
+    return `<option value="${id}"${id===version?" selected":""}>${editionDate(o).replace("T"," ").replace("Z"," UTC")} · ${id.slice(0,8)}</option>`;
+  }).join("");
+  return `<form class="edition-picker" action="${action}" method="get"><label>Version <select name="version"><option value="latest">Latest</option>${options}</select></label> <button>View</button> · <a href="/${obj.key}/download">Download this version</a></form>`;
+}
+async function deviceFiles(req: Request,env: Env,url: URL,id?:string) {
+  const device=await deviceBearer(req,env);
+  if(!device)return reply("Device sign-in required.",401);
+  if(!(await env.CLAIM_LIMIT.limit({key:"device-files:"+device.id})).success)return reply("Slow down.",429);
+  if(!id && req.method==="GET"){
+    const files:R2Object[]=[];
+    for(const scope of ["public","private"])for await(const obj of editions(env,scope)){
+      if(obj.customMetadata?.device===device.id)files.push(obj);
+    }
+    return reply(JSON.stringify(await Promise.all(files.sort(newest).map(async o=>({url:url.origin+"/"+o.key,latest:url.origin+"/"+o.key.split("/")[0]+"/series/"+await hash(family(o)),name:decodeURIComponent(o.customMetadata!.name),uploaded:editionDate(o),...(o.customMetadata?.room ? {watch:url.origin+"/live/"+o.customMetadata.room} : {})})))),200,{"Content-Type":"application/json"});
+  }
+  if(!id || (req.method!=="DELETE" && req.method!=="PUT"))return reply("Method not allowed.",405);
+  const audience=url.searchParams.get("visibility");
+  if(audience!==null && audience!=="private" && audience!=="public")return reply("Invalid visibility.",400);
+  for(const scope of audience ? [audience] : ["private","public"]){
+    const key=scope+"/"+id,obj=await env.FILES.head(key);
+    if(obj?.customMetadata?.device!==device.id)continue;
+    if(req.method==="DELETE"){
+      await env.FILES.delete(key);
+      return reply(null,204);
+    }
+    if(obj.customMetadata.room)return reply("Use artifact open and publish for live room snapshots.",409);
+    return storeEdition(req,url,env,scope,obj.customMetadata.name,device.id);
+  }
+  return reply("Not found.",404);
 }
 async function serve(req: Request, env: Env) {
   const url = new URL(req.url), p = url.pathname;
   if (p === "/api/artifacts" && req.method === "POST") return upload(req,url,env);
   if (p === "/auth/logout" && req.method === "POST" && req.headers.get("Origin") === url.origin) return redirect("/",{"Set-Cookie":cookie("session","",0)});
+  const files=new RegExp("^/api/device/files(?:/("+uuid+"))?$").exec(p);
+  if(files)return deviceFiles(req,env,url,files[1]);
   const sread = shareRead.exec(p);
   if (sread) {
     if (req.method !== "GET") return reply("Method not allowed.",405);
@@ -152,7 +235,7 @@ async function serve(req: Request, env: Env) {
     }
     const target="public/"+id;
     // Both keys identify the same immutable bytes; retrying an interrupted copy cannot create a second edition.
-    await env.FILES.put(target,(obj as R2ObjectBody).body,{customMetadata:{name:obj.customMetadata?.name ?? id}});
+    await env.FILES.put(target,(obj as R2ObjectBody).body,{customMetadata:{...obj.customMetadata,name:obj.customMetadata?.name ?? id,editionDate:editionDate(obj)}});
     await env.FILES.delete(key);
     return move ? redirect("/"+target) : reply(JSON.stringify({url:url.origin+"/"+target}),200,{"Content-Type":"application/json"});
   }
@@ -177,14 +260,21 @@ async function serve(req: Request, env: Env) {
   const hosted=isArchive(env);
   if(hosted && p==="/favicon.svg")return reply(mark,200,{"Content-Type":"image/svg+xml","Cache-Control":"public, max-age=86400"});
   if(hosted && p==="/")return page("A library of web artifacts.",'<p>Browse shared work in <a href="/public">Public</a>, or sign in to open your <a href="/private">Private</a> library.</p>',"home");
+  const series=seriesRoute.exec(p);
+  if(series){
+    if(series[1]==="private" && !await owner(req,env))return redirect("/auth/login?next="+encodeURIComponent(safeNext(p+url.search)));
+    return editionPage(url.origin,series[1],series[2],url.searchParams.get("version"),env,hosted);
+  }
   const match = route.exec(p), library = p === (hosted ? "/public" : "/") || p === "/private";
   if (!match && !library) return reply("Not found.",404);
   const scope = match?.[1] ?? (p === "/private" ? "private" : "public");
   if (scope === "private" && !await owner(req,env)) return match?.[3] ? reply("Not found.",404) : redirect("/auth/login?next="+encodeURIComponent(p));
   if (library) {
-    const cursor = url.searchParams.get("cursor") || undefined;
-    const list = await env.FILES.list({prefix:scope+"/",limit:100,cursor,include:["customMetadata"]});
-    const rows = list.objects.map(o=>{const label=esc(decodeURIComponent(o.customMetadata?.name ?? o.key));const share=scope==="private"?` · <a href="/${esc(o.key)}/shares">Share preview</a> · <a href="/${esc(o.key)}/shares#move">Move to Public</a>` : "";return `<li><a href="/${esc(o.key)}">${label}</a><small><time>${o.uploaded.toISOString().slice(0,10)}</time> · <a href="/${esc(o.key)}/download" aria-label="Download ${label}">Download</a>${share}</small></li>`;}).join("");
+    const offset=Number(url.searchParams.get("cursor") ?? 0);
+    if(!Number.isSafeInteger(offset) || offset<0)return reply("Invalid cursor.",400);
+    const heads=[...(await families(env,scope)).entries()].sort((a,b)=>a[0].localeCompare(b[0]));
+    const list={truncated:offset+100<heads.length,cursor:String(offset+100)};
+    const rows = (await Promise.all(heads.slice(offset,offset+100).map(async ([key,[o]])=>{const label=esc(decodeURIComponent(o.customMetadata?.name ?? o.key));const share=scope==="private"?` · <a href="/${esc(o.key)}/shares">Share preview</a> · <a href="/${esc(o.key)}/shares#move">Move to Public</a>` : "";return `<li><a href="/${scope}/series/${await hash(key)}">${label}</a><small><time>${editionDate(o).slice(0,10)}</time> · <a href="/${esc(o.key)}/download" aria-label="Download ${label}">Download</a>${share}</small></li>`;}))).join("");
     if (hosted) {
       const publicShelf = scope === "public", title = publicShelf ? "Public library" : "Private library";
       const heading = publicShelf ? '<p class="meta">Anyone may read these files.</p>' : '<p class="meta">Owner-only library · Share individual files by link.</p>';
@@ -201,7 +291,11 @@ async function serve(req: Request, env: Env) {
   if (!obj) return reply("Not found.",404);
   const name = decodeURIComponent(obj.customMetadata?.name ?? key);
   const type = mime.get(name.split(".").pop()!.toLowerCase());
-  if (!mode) return type ? viewer(name,"/"+key+"/preview",hosted) : redirect("/"+key+"/download");
+  if (!mode){
+    if(!type && scope==="private")return redirect("/"+key+"/download");
+    const id=family(obj),group=(await families(env,scope)).get(id) ?? [obj];
+    return fileViewer(env,obj,new URL("/"+key,url),name,editionControls("/"+scope+"/series/"+await hash(id),group,match[2],obj),hosted);
+  }
   const download = mode === "/download" || !type;
   return reply("body" in obj ? (obj as R2ObjectBody).body : null,200,{"Content-Type":download ? "application/octet-stream" : type+(type.startsWith("text/") ? "; charset=utf-8" : ""),"Content-Disposition":download ? "attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,c=>"%"+c.charCodeAt(0).toString(16)) : "inline","Content-Security-Policy":sandbox});
 }
@@ -257,9 +351,8 @@ async function shareServe(token: string, mode: string | undefined, env: Env) {
   if(!obj)return shareDeny();
   const type=previewType(obj);
   if(!type)return shareDeny();
-  const name=decodeURIComponent(obj.customMetadata?.name ?? sh.target);
-  return mode ? reply((obj as R2ObjectBody).body,200,{"Content-Type":type+(type.startsWith("text/") ? "; charset=utf-8" : ""),"Content-Disposition":"inline","Content-Security-Policy":sandbox})
-    : viewer(name,"/s/"+token+"/preview",isArchive(env));
+  return mode ? reply((obj as R2ObjectBody).body,200,{"Content-Type":type+(type.startsWith("text/") ? "; charset=utf-8" : ""),"Content-Disposition":"inline","Content-Security-Policy":sandbox,"X-Robots-Tag":"noindex, nofollow, nosnippet"})
+    : viewer("Shared artifact","/s/"+token+"/preview",isArchive(env));
 }
 function previewType(obj:R2Object){
   return mime.get(decodeURIComponent(obj.customMetadata?.name ?? "").split(".").pop()!.toLowerCase());

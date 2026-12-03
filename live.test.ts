@@ -18,6 +18,40 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
   const req=(path:string,method="GET",headers:Record<string,string>={},data?:unknown)=>mf.dispatchFetch(origin+path,{method,headers,redirect:"manual",body:data===undefined?undefined:JSON.stringify(data)});
   const human={Cookie,Origin:origin};
   assert.equal((await req("/live")).status,303);
+  await t.test("crawler sees artifact metadata, pinned editions, and only public covers",async()=>{
+    async function upload(name:string,body:string,visibility="public"){
+      const res=await mf.dispatchFetch(origin+"/api/artifacts?"+new URLSearchParams({name,visibility}),{method:"POST",headers:{Authorization:"Bearer launcher-test"},body});
+      assert.equal(res.status,201);
+      return res.json() as Promise<{url:string;latest:string}>;
+    }
+    const head=async(url:string)=>(await (await mf.dispatchFetch(url,{redirect:"manual"})).text()).split("</head>")[0];
+    const photo=await upload("chart.png","image fixture");
+    const report=await upload("before-after.html",'<title>Artifact</title><h1>Cost &amp; performance</h1><p>Readers wait <strong>less</strong>.</p>');
+    const v1=await head(report.url+"?tracking=1");
+    assert.ok(v1.includes('<title>Cost &amp; performance</title>'),v1);
+    assert.ok(v1.includes('name="description" content="Readers wait less."'),v1);
+    assert.ok(v1.includes('property="og:url" content="'+report.url+'"'));
+    assert.ok(v1.includes('name="twitter:card" content="summary_large_image"'));
+    const image=v1.match(/property="og:image" content="([^"]+)"/)![1];
+    const png=await mf.dispatchFetch(image);
+    assert.equal(png.headers.get("Content-Type"),"image/png");
+    const bytes=new Uint8Array(await png.arrayBuffer());assert.deepEqual([...bytes.slice(0,8)],[137,80,78,71,13,10,26,10]);
+    assert.equal(new DataView(bytes.buffer).getUint32(16),1200);
+    const updated=await upload("before-after.html",'<meta property="og:title" content="Results &quot;Q4&quot;"><meta name="description" content="New results"><meta property="og:image" content="'+photo.url+'/preview"><title>Ignored</title>');
+    const latest=await head(report.latest);
+    for(const field of ['<title>Results &quot;Q4&quot;</title>','property="og:url" content="'+report.latest+'"','property="og:image" content="'+photo.url+'/preview"'])assert.ok(latest.includes(field),latest);
+    assert.ok((await head(report.latest+"?version="+new URL(report.url).pathname.split("/").pop())).includes('<title>Cost &amp; performance</title>'));
+    const privateReport=await upload("confidential.html","<h1>Restricted</h1>","private");
+    assert.equal((await mf.dispatchFetch(privateReport.url,{redirect:"manual"})).status,303);
+    const privateView=await mf.dispatchFetch(privateReport.url,{headers:human});
+    assert.match(privateView.headers.get("X-Robots-Tag")!,/noindex/);
+    assert.doesNotMatch(await privateView.text(),/og:image|Restricted/);
+    for(const cover of [privateReport.url+"/preview","https://outside.invalid/cover.png"]){
+      const bad=await upload("odd.html",'<meta property="og:image" content="'+cover+'"><title>&lt;img src=x&gt;</title>');
+      const h=await head(bad.url);assert.ok(h.includes('&lt;img src=x&gt;'));assert.ok(h.includes('property="og:image" content="'+image+'"'));assert.ok(!h.includes(cover));
+    }
+    assert.equal((await mf.dispatchFetch(updated.url,{method:"HEAD"})).status,200);
+  });
   const create=await req("/live?name=Test","POST",human);
   const room=create.headers.get("location");assert.ok(room);assert.match(room,/^\/live\//);
   const watch=await (await req(room,"GET",human)).text();
@@ -148,7 +182,23 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
       assert.equal(await (await req(first+"/preview","GET",human)).text(),"original");
       assert.equal(await (await req(second+"/preview","GET",human)).text(),"correction");
       assert.equal((await req(first+"/preview")).status,visibility==="public"?200:404);
+      const listed=JSON.parse(await run(["files"])) as {url:string;latest:string}[];
+      const family=listed.find(f=>f.url===api+second)!.latest,path=new URL(family).pathname;
+      assert.equal(listed.find(f=>f.url===api+first)!.latest,family);
+      const shelf=await (await req(visibility==="private"?"/private":"/public","GET",human)).text();
+      assert.equal(shelf.split('href="'+path+'"').length,2,"only one library row per artifact");
+      const renamed=join(dir,"renamed.html");await writeFile(renamed,"third");
+      const third=new URL((await run(["update",family,renamed])).trim()).pathname;
+      const detail=(p:string)=>req(p,"GET",human).then(r=>r.text());
+      assert.match(await detail(path),new RegExp('src="'+third+'/preview"'));
+      assert.match(await detail(path),/<select name="version">/);
+      assert.match(await detail(path+"?version="+first.split("/").pop()),new RegExp('src="'+first+'/preview"'));
+      assert.notEqual((await cli(["delete",family]).done),0,"Latest is not a deletion target");
+      await run(["delete",family+"?version="+third.split("/").pop()]);
+      assert.equal((await req(third+"/download","GET",human)).status,404);
+      assert.match(await detail(path),new RegExp('src="'+second+'/preview"'));
       if(visibility==="private"){
+        assert.equal((await req(path)).status,303);
         const link=new URL((await run(["share",api+first])).trim());
         assert.equal(await (await req(link.pathname+"/preview")).text(),"original");
         assert.equal((await req(link.pathname+"/download")).status,404);
@@ -156,6 +206,8 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
         assert.equal(await (await req(moved.pathname+"/preview")).text(),"original");
         assert.equal((await req(first+"/preview","GET",human)).status,404);
         assert.equal((await req(link.pathname+"/preview")).status,404);
+        assert.notEqual(await cli(["update",api+first,renamed]).done,0,"retired private URL cannot publish a public update");
+        await run(["delete",moved.href]);assert.equal((await req(moved.pathname+"/preview")).status,404);
       }
     }
     assert.equal(await draftList(),previous,"fixed uploads must not create live drafts");
@@ -198,7 +250,11 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
         assert.equal((await req(latest+"/v/1")).headers.get("location"),moved.pathname);
         assert.equal(await (await req(moved.pathname+"/preview")).text(),"version one");
         assert.equal((await req(v2+"/preview")).status,404);
-      }else assert.equal((await req(v2+"/preview")).status,200);
+      }else {
+        await run(["delete",api+v2]);
+        assert.equal((await req(latest+"/v/2")).status,404);
+        assert.equal((await req(latest)).headers.get("location"),v1);
+      }
     }
     const foreign=cli(["publish",api+room,"--public"]);assert.notEqual(await foreign.done,0);
     await run(["logout"]);
@@ -264,6 +320,13 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
     const foreign=await req("/api/artifacts?name=OwnerOnly.html","POST",{Authorization:"Bearer launcher-test"},"private");
     const fileId=new URL((await foreign.json() as {url:string}).url).pathname.split("/").pop();
     for(const op of ["share","make-public"])assert.equal((await req("/api/device/files/"+fileId+"/"+op,"POST",device,{hours:24})).status,404);
+    const endpoint="/api/device/files/"+fileId;
+    for(const method of ["DELETE","PUT"]){
+      assert.equal((await req(endpoint,method,device)).status,404);
+      assert.equal((await req(endpoint,method,a)).status,401);
+    }
+    assert.equal((await req("/api/device/files","GET",human)).status,401);
+    assert.doesNotMatch(await (await req("/api/device/files","GET",device)).text(),/OwnerOnly|Fixed report/);
     const grant={Authorization:"Bearer "+own.agents[0].token};
     assert.equal((await req(own.room+"/edit","POST",grant,{find:"",replace:"first"})).status,200);
     const stamp=await (await req(base+"/revision","GET",device)).json() as {expected:string};

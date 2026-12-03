@@ -191,11 +191,11 @@ export async function logoutDevice(host: string,signal?: AbortSignal): Promise<"
   throw Error("Artifact server returned HTTP "+res.status);
 }
 
-export function parseFileUuid(input: string,host: string): string {
+export function parseFileUuid(input: string,host: string,allowPublic=false): string {
   const s=(input ?? "").trim();
   if(uuidRe.test(s))return s;
   let url: URL;
-  if(s.startsWith("/private/")){
+  if(s.startsWith("/private/") || (allowPublic && s.startsWith("/public/"))){
     try {url=new URL(s,host);} catch {throw Error("Supply a file URL such as "+host+"/private/<id>.");}
   }else{
     try {url=new URL(s);} catch {throw Error("Supply a file URL such as "+host+"/private/<id>.");}
@@ -203,7 +203,7 @@ export function parseFileUuid(input: string,host: string): string {
     if(url.origin!==host)throw Error("File URL must start with the configured origin.");
   }
   if(url.search || url.hash)throw Error("File URL must not include a query or fragment.");
-  const m=new RegExp("^/private/("+UUID+")$").exec(url.pathname);
+  const m=new RegExp((allowPublic?"^/(?:private|public)/":"^/private/")+"("+UUID+")$").exec(url.pathname);
   if(!m)throw Error("Supply a file URL such as "+host+"/private/<id>.");
   return m[1];
 }
@@ -260,9 +260,34 @@ export async function publishDevice(host: string,uuid: string,visibility: "priva
   return {version:body.version as number,latest:body.latest as string,url:body.url as string};
 }
 
+export async function listFiles(host:string) {
+  const cred=await requireDevice(host);
+  return checked(await request(host,"/api/device/files",{token:cred.token}));
+}
+export async function editionTarget(host:string,raw:string,allowLatest=false) {
+  if(uuidRe.test(raw))return {id:raw,scope:undefined};
+  const url=new URL(raw,host);
+  if(url.origin===host && !url.username && !url.password && !url.hash && /^\/(public|private)\/series\/[a-f0-9]{64}$/.test(url.pathname)){
+    const version=url.searchParams.get("version");
+    if(url.search && (url.search!=="?version="+version || (version!=="latest" && !uuidRe.test(version ?? ""))))throw Error("Invalid edition URL.");
+    const pinned=version && version!=="latest";
+    if(!pinned && !allowLatest)throw Error("Choose an exact edition from artifact files; deletion never targets Latest.");
+    const rows=await listFiles(host);
+    if(!Array.isArray(rows))throw Error("Unexpected file list.");
+    const row=rows.find(r=>isRecord(r) && r.latest===host+url.pathname && (!pinned || r.url===host+"/"+url.pathname.split("/")[1]+"/"+version));
+    if(!row || typeof row.url!=="string")throw Error("No matching edition owned by this device.");
+    raw=row.url;
+  }
+  return {id:parseFileUuid(raw,host,true),scope:new URL(raw,host).pathname.split("/")[1]};
+}
+export async function deleteFile(host:string,id:string,scope?:string) {
+  const cred=await requireDevice(host);
+  const res=await request(host,"/api/device/files/"+id+(scope?"?visibility="+scope:""),{method:"DELETE",token:cred.token});
+  if(res.status!==204)throw Error("Delete failed (HTTP "+res.status+").");
+}
 const MAX_UPLOAD=8*1024*1024;
 
-export async function uploadDevice(host: string,file: string,visibility: "private"|"public",signal?: AbortSignal): Promise<{url: string; visibility: string}> {
+export async function uploadDevice(host: string,file: string,visibility: "private"|"public",signal?: AbortSignal,update?:{id:string;scope?:string}): Promise<{url: string; visibility: string}> {
   const cred=await requireDevice(host);
   const name=basename(file);
   if(!name || name==="." || name===".." || Buffer.byteLength(name)>180 || /[\x00-\x1f\x7f/\\]/.test(name))throw Error("Use a filename (max 180 bytes). Directories cannot be uploaded.");
@@ -278,7 +303,7 @@ export async function uploadDevice(host: string,file: string,visibility: "privat
   }finally{await f.close();}
   let res: Response;
   try{
-    res=await fetch(new URL("/api/artifacts?"+new URLSearchParams({name,visibility}),host),{method:"POST",redirect:"error",signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000),headers:{Authorization:"Bearer "+cred.token,"Content-Type":"application/octet-stream","Content-Length":String(bytes.byteLength)},body:new Uint8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength) as unknown as NonNullable<NonNullable<Parameters<typeof fetch>[1]>["body"]>});
+    res=await fetch(new URL(update?"/api/device/files/"+update.id+(update.scope?"?visibility="+update.scope:""):"/api/artifacts?"+new URLSearchParams({name,visibility}),host),{method:update?"PUT":"POST",redirect:"error",signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000),headers:{Authorization:"Bearer "+cred.token,"Content-Type":"application/octet-stream","Content-Length":String(bytes.byteLength)},body:new Uint8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength) as unknown as NonNullable<NonNullable<Parameters<typeof fetch>[1]>["body"]>});
   }catch{throw Error("Upload outcome unknown: the file may have been stored. Check the library before uploading again.");}
   if(res.status===401)throw invalidDevice();
   if(res.status===403)throw keptScope("Upload");
@@ -288,8 +313,9 @@ export async function uploadDevice(host: string,file: string,visibility: "privat
   let url: URL;
   try {url=new URL(body.url);} catch {throw Error("Unexpected upload response.");}
   if(url.origin!==host || url.username || url.password)throw Error("Unexpected upload response.");
-  if(!new RegExp("^/"+visibility+"/"+UUID+"$").test(url.pathname))throw Error("Unexpected upload response.");
-  return {url:url.origin+url.pathname,visibility};
+  if(!new RegExp("^/"+(update ? update.scope ?? "(?:public|private)" : visibility)+"/"+UUID+"$").test(url.pathname) || url.search || url.hash)throw Error("Unexpected upload response.");
+  if(body.latest!==undefined)console.error("Latest: "+checkLinkUrl(host,body.latest,new RegExp("^/"+url.pathname.split("/")[1]+"/series/[a-f0-9]{64}$")));
+  return {url:url.origin+url.pathname,visibility:url.pathname.split("/")[1]};
 }
 
 function checkLinkUrl(host: string,raw: unknown,path: RegExp): string {
