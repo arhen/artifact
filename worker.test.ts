@@ -314,7 +314,9 @@ test("share card draws the artifact title, embeds its first image and caches the
   assert.ok(draws.some(d=>d.text==="Artifact"),"brand wordmark");
   assert.ok(draws.some(d=>d.text==="quarterly chart"),"title line");
   assert.ok(draws.some(d=>d.kind==="image" && d.options.right===64),"cover image on the right");
-  assert.ok(stored.has("cards/"+image.key+".png"),"render cached");
+  assert.equal(draws.filter(d=>d.kind==="image").length,1,"only one image overlay");
+  assert.ok(draws.findIndex(d=>d.kind==="image")<draws.findIndex(d=>d.kind==="text"),"image overlay precedes every text");
+  assert.ok(stored.has("cards/v3/"+image.key+".png"),"render cached");
   const before=draws.length;
   const again=await shareCard(env,image,url,"quarterly-chart.png");
   assert.deepEqual([...again!],[...png]);
