@@ -1,5 +1,6 @@
 import socialImage from "./brand/social-card.png?inline";
-import { cardPath } from "./metadata.ts";
+import cardFont from "./brand/card-font.ttf?inline";
+import { cardPath, fontPath, shareCard } from "./metadata.ts";
 import client,{clientPath} from "virtual:live-client";
 import { isArchive } from "./archive.ts";
 import { pairing, devicePairing } from "./approval.ts";
@@ -89,11 +90,24 @@ async function devicesPage(req: Request,env: Env,url: URL) {
   return page("Devices",body,isArchive(env) ? "private" : undefined);
 }
 
+const inlineBytes=(data:string)=>Uint8Array.from(atob(data.split(",")[1]),c=>c.charCodeAt(0));
+const cardRoute=new RegExp("^/public/("+uuid+")/card\\.png$");
+
 async function handle(req: Request,env: Env) {
   const url = new URL(req.url), p=url.pathname, method=req.method;
   if(p===cardPath && (method==="GET" || method==="HEAD")){
-    const bytes=method==="HEAD"?null:Uint8Array.from(atob(socialImage.split(",")[1]),c=>c.charCodeAt(0));
-    return reply(bytes,200,{"Content-Type":"image/png","Cache-Control":"public, max-age=31536000, immutable"});
+    return reply(method==="HEAD"?null:inlineBytes(socialImage),200,{"Content-Type":"image/png","Cache-Control":"public, max-age=31536000, immutable"});
+  }
+  if(p===fontPath && (method==="GET" || method==="HEAD")){
+    return reply(method==="HEAD"?null:inlineBytes(cardFont),200,{"Content-Type":"font/ttf","Cache-Control":"public, max-age=31536000, immutable"});
+  }
+  const card=cardRoute.exec(p);
+  if(card && (method==="GET" || method==="HEAD")){
+    const key="public/"+card[1],obj=await env.FILES.head(key);
+    if(!obj)return reply("Not found.",404);
+    let png:Uint8Array|null=null;
+    try{png=await shareCard(env,obj,new URL("/"+key,url),decodeURIComponent(obj.customMetadata?.name ?? key));}catch{}
+    return reply(png ?? inlineBytes(socialImage),200,{"Content-Type":"image/png","Cache-Control":"public, max-age=31536000, immutable"});
   }
   if (p.startsWith("/approve/") || p.startsWith("/api/claim/") || p.startsWith("/approve-public/") || p.startsWith("/api/claim-public/")) return pairing(req,env,url,createBuild);
   if (p.startsWith("/approve-device/") || p.startsWith("/api/claim-device/")) return devicePairing(req,env,url);
@@ -240,7 +254,7 @@ async function handle(req: Request,env: Env) {
   const hosted=isArchive(env), title=decodeURIComponent(obj.customMetadata?.name ?? "Draft"), visibility=draftVisibility(obj);
   const marker=(op==="" && visibility==="public") ? ' data-public-watch="1"' : "";
   const overlay=`<style>#live-presence{position:absolute;inset:0;z-index:2147483647;pointer-events:none;font:600 13px/1.4 system-ui,sans-serif}#pins{position:absolute;inset:0;overflow:hidden;pointer-events:none}.pin{position:absolute;left:0;top:0;color:#fff;background:var(--ink,#334155);padding:2px 7px;border-radius:0 4px 4px;transform:translateY(9px);white-space:nowrap;max-width:40vw}@media(prefers-reduced-motion:no-preference){.pin{transition:transform 70ms linear}}.pin:before{content:"";position:absolute;left:0;top:-9px;width:8px;height:10px;background:inherit;clip-path:polygon(0 0,100% 100%,0 100%)}#live-status{position:absolute;top:12px;left:12px;display:flex;flex-direction:column;gap:6px;max-width:min(320px,80vw)}#live-status:empty{display:none}.live-agent{background:#111c;color:#fff;border-left:3px solid var(--ink,#38bdf8);padding:4px 8px;border-radius:4px}#live-conn{position:absolute;bottom:12px;left:12px;background:#000a;color:#fff;padding:2px 8px;border-radius:4px;display:none}</style><div id="live-presence"${marker}><div id="pins" aria-hidden="true"></div><div id="live-status" role="status"></div><div id="live-conn"></div></div><script src="${clientPath}" defer></script>`;
-  const res=op==="workbench" ? page(title,workspace(id,hosted,visibility),hosted ? "live" : undefined) : viewer(title,p+"/content",hosted,overlay,"",publicWatch?{title,description:"Watch live edits to "+title+" on Artifact.",url:url.origin+p}:undefined);
+  const res=op==="workbench" ? page(title,workspace(id,hosted,visibility),hosted ? "live" : undefined) : viewer(title,p+"/content",hosted,overlay,"",publicWatch?{title,url:url.origin+p,image:new URL(cardPath,url).href,alt:title}:undefined);
   res.headers.set("Content-Security-Policy",res.headers.get("Content-Security-Policy")+"; script-src 'self'; connect-src 'self' "+url.origin.replace(/^http/,"ws"));
   return res;
 }

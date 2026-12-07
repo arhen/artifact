@@ -57,7 +57,7 @@ Approve the machine as the GitHub owner. It can then manage its own work for 90 
 
 When the work is ready, choose **private**, **public**, or **neither**. Publishing a snapshot does not change who can watch the live draft.
 
-**Link previews:** Public artifact pages serve their own Open Graph and Twitter metadata. For HTML, write a descriptive title and summary near the start of the document; existing reports can also use their first heading and paragraph. To use a custom cover, set `og:image` to a public raster image’s `/public/<id>/preview` URL on this host. Otherwise links use the built-in Artifact card. Private and secret-share links do not publish content previews.
+**Link previews:** Public artifact pages serve their own Open Graph and Twitter metadata, and each public artifact gets a share card created with it: the artifact title, plus its first image when it has one. For HTML, write a descriptive `<title>` near the start of the document; existing reports can also use their first heading. The cover is `og:image` when it points at a public raster image’s `/public/<id>/preview` URL on this host, otherwise the first `<img>`, including inline data URIs. Remote images are never fetched. No description is published. Non-Latin titles use Noto Sans SC and Noto Emoji from a pinned CDN copy; if those cannot be fetched the card falls back to the built-in Artifact card, as it does without the Cloudflare Images binding. Private and secret-share links do not publish content previews.
 
 For an existing private item, **Share preview** gives someone a revocable link to that item only. **Move to Public** lists it for everyone and retires the private URL and its preview links.
 
@@ -65,7 +65,7 @@ For an existing private item, **Share preview** gives someone a revocable link t
 
 From the repository root, use Node.js 22.12+ and a Cloudflare account with R2 enabled.
 
-1. Run `npm ci`. Set `ARTIFACT_DOMAIN`, `ARTIFACT_WORKER`, and `ARTIFACT_BUCKET` to your domain, Worker name, and a dedicated **private** bucket.
+1. Run `npm ci`. Set `ARTIFACT_DOMAIN`, `ARTIFACT_WORKER`, and `ARTIFACT_BUCKET` to your domain, Worker name, and a dedicated **private** bucket. Share cards use the Cloudflare Images binding (the free Images plan is enough); without it, links use the built-in card.
 2. Register a [GitHub OAuth app](https://github.com/settings/applications/new) with callback `https://YOUR_DOMAIN/auth/callback`. Copy [.dev.vars.example](.dev.vars.example) with `(umask 077; cp -n .dev.vars.example .dev.vars)`. Set your numeric GitHub ID and OAuth credentials. Generate separate keys for `SESSION_SECRET` and `UPLOAD_TOKEN` with `openssl rand -hex 32`. Never give these keys to agents.
 3. Run `npm run release:check`, then `npx cf deploy --dry-run --profile YOUR_PROFILE`. Verify the account, domain, and bucket before deploying with `npx cf deploy --profile YOUR_PROFILE --secrets-file .dev.vars`.
 

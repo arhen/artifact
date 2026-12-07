@@ -13,6 +13,7 @@ export default defineConfig({
       APPROVALS: bindings.durableObject({ worker:name, exportName:"Approvals" }),
       CLAIM_LIMIT: bindings.rateLimit({namespace:"1001",simple:{limit:60,period:60}}),
       FILES: bindings.r2({ name:process.env.ARTIFACT_BUCKET || name+"-files" }),
+      IMAGES: bindings.images(),
       PUBLIC_ORIGIN: bindings.text(domain ? "https://"+domain : ""),
       OWNER_GITHUB_ID: bindings.secret(), GITHUB_CLIENT_ID: bindings.secret(),
       GITHUB_CLIENT_SECRET: bindings.secret(), SESSION_SECRET: bindings.secret(), UPLOAD_TOKEN: bindings.secret(),

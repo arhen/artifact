@@ -1,5 +1,11 @@
+// The installed Workers types predate the Images text overlay API; this is the subset the share card uses.
+interface CardImages {
+  input(stream: ReadableStream<Uint8Array>): ImageTransformer;
+  text(content: string, options: {font?:{url:string}; color?: string; size?: number}): ImageTransformer;
+}
 interface Env {
   ROOMS: DurableObjectNamespace;
+  IMAGES?: CardImages;
   APPROVALS: DurableObjectNamespace<import("./approval.ts").Approvals>;
   FILES: R2Bucket;
   CLAIM_LIMIT: RateLimit;
@@ -11,6 +17,7 @@ interface Env {
   SESSION_SECRET?: string;
 }
 declare module "*.png?inline" { const url:string; export default url; }
+declare module "*.ttf?inline" { const url:string; export default url; }
 declare module "virtual:preview-geometry" {
   const script: string;
   export default script;

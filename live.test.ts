@@ -29,17 +29,19 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
     const report=await upload("before-after.html",'<title>Artifact</title><h1>Cost &amp; performance</h1><p>Readers wait <strong>less</strong>.</p>');
     const v1=await head(report.url+"?tracking=1");
     assert.ok(v1.includes('<title>Cost &amp; performance</title>'),v1);
-    assert.ok(v1.includes('name="description" content="Readers wait less."'),v1);
+    assert.doesNotMatch(v1,/name="description"|og:description|twitter:description/);
     assert.ok(v1.includes('property="og:url" content="'+report.url+'"'));
     assert.ok(v1.includes('name="twitter:card" content="summary_large_image"'));
     const image=v1.match(/property="og:image" content="([^"]+)"/)![1];
+    assert.equal(image,report.url+"/card.png");
     const png=await mf.dispatchFetch(image);
     assert.equal(png.headers.get("Content-Type"),"image/png");
     const bytes=new Uint8Array(await png.arrayBuffer());assert.deepEqual([...bytes.slice(0,8)],[137,80,78,71,13,10,26,10]);
     assert.equal(new DataView(bytes.buffer).getUint32(16),1200);
     const updated=await upload("before-after.html",'<meta property="og:title" content="Results &quot;Q4&quot;"><meta name="description" content="New results"><meta property="og:image" content="'+photo.url+'/preview"><title>Ignored</title>');
     const latest=await head(report.latest);
-    for(const field of ['<title>Results &quot;Q4&quot;</title>','property="og:url" content="'+report.latest+'"','property="og:image" content="'+photo.url+'/preview"'])assert.ok(latest.includes(field),latest);
+    for(const field of ['<title>Results &quot;Q4&quot;</title>','property="og:url" content="'+report.latest+'"','property="og:image" content="'+updated.url+'/card.png"'])assert.ok(latest.includes(field),latest);
+    assert.doesNotMatch(latest,/New results/);
     assert.ok((await head(report.latest+"?version="+new URL(report.url).pathname.split("/").pop())).includes('<title>Cost &amp; performance</title>'));
     const privateReport=await upload("confidential.html","<h1>Restricted</h1>","private");
     assert.equal((await mf.dispatchFetch(privateReport.url,{redirect:"manual"})).status,303);
@@ -48,7 +50,8 @@ test("two live agents, isolated watchers, durable drafts and immutable releases"
     assert.doesNotMatch(await privateView.text(),/og:image|Restricted/);
     for(const cover of [privateReport.url+"/preview","https://outside.invalid/cover.png"]){
       const bad=await upload("odd.html",'<meta property="og:image" content="'+cover+'"><title>&lt;img src=x&gt;</title>');
-      const h=await head(bad.url);assert.ok(h.includes('&lt;img src=x&gt;'));assert.ok(h.includes('property="og:image" content="'+image+'"'));assert.ok(!h.includes(cover));
+      const h=await head(bad.url);assert.ok(h.includes('&lt;img src=x&gt;'));assert.ok(h.includes('property="og:image" content="'+bad.url+'/card.png"'));assert.ok(!h.includes(cover));
+      assert.equal((await mf.dispatchFetch(bad.url+"/card.png")).status,200);
     }
     assert.equal((await mf.dispatchFetch(updated.url,{method:"HEAD"})).status,200);
   });

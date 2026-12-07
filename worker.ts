@@ -1,4 +1,4 @@
-import { esc, fileCard, publicHead, type Card } from "./metadata.ts";
+import { esc, fileCard, publicHead, shareCard, type Card } from "./metadata.ts";
 import { archiveDocument, editionBar, editionStyle, isArchive, mark, returnBanner, type Shelf } from "./archive.ts";
 
 export const configuredOwner = (env: Env) => /^[1-9]\d{0,19}$/.test(env.OWNER_GITHUB_ID ?? "");
@@ -117,7 +117,11 @@ async function storeEdition(req: Request,url: URL,env: Env,scope: string,name: s
     chunks.push(value);
   }
   const key = scope+"/"+crypto.randomUUID();
-  await env.FILES.put(key,await new Blob(chunks).arrayBuffer(),{customMetadata:device ? {name,device} : {name}});
+  const stored=await env.FILES.put(key,await new Blob(chunks).arrayBuffer(),{customMetadata:device ? {name,device} : {name}});
+  if(scope==="public"){
+    // The share card is created with the artifact, not when a reader or crawler first asks for it.
+    try{await shareCard(env,stored,new URL("/"+key,url),decodeURIComponent(name));}catch{}
+  }
   return reply(JSON.stringify({url:url.origin+"/"+key,visibility:scope,latest:url.origin+"/"+scope+"/series/"+await hash(fileFamily(device,name))}),201,{"Content-Type":"application/json",Location:url.origin+"/"+key});
 }
 async function* editions(env: Env,scope: string) {
@@ -161,7 +165,7 @@ async function editionPage(origin:string,scope:string,id:string,version:string|n
 }
 async function fileViewer(env:Env,obj:R2Object,url:URL,name:string,controls:string,hosted:boolean){
   const type=previewType(obj);
-  const card=obj.key.startsWith("public/") ? await fileCard(env,obj,url,name,type) : undefined;
+  const card=obj.key.startsWith("public/") ? await fileCard(env,obj,url,name) : undefined;
   return viewer(name,type?"/"+obj.key+"/preview":null,hosted,"",controls,card);
 }
 const dateLabel=new Intl.DateTimeFormat("en-US",{month:"short",day:"numeric",year:"numeric",timeZone:"UTC"});

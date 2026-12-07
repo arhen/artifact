@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import worker from "./worker.ts";
+import { fontPath, shareCard } from "./metadata.ts";
 
 test("publish, sign in, view and download",async t=>{
   const objects = new Map<string,{key:string;body:ArrayBuffer;uploaded:Date;customMetadata:Record<string,string>}>();
@@ -281,4 +282,59 @@ test("owner-managed private share links",async t=>{
   assert.equal(await (await request(publicPath+"/preview")).text(),"<h1>Beta</h1>");
   assert.equal((await request(b+"/preview",{headers:{Cookie:session()}})).status,404);
   assert.equal((await request("/s/"+ttlToken+"/preview")).status,404);
+});
+
+test("share card draws the artifact title, embeds its first image and caches the render",async()=>{
+  const png=new Uint8Array([137,80,78,71,13,10,26,10]);
+  const stored=new Map<string,Uint8Array>();
+  const files={
+    async put(key:string,body:Uint8Array){stored.set(key,body);},
+    async get(key:string){const body=stored.get(key);return body?{key,arrayBuffer:async()=>body.buffer}:null;},
+    async head(key:string){const body=stored.get(key);return body?{key,size:body.byteLength,customMetadata:{name:key.split("/").pop()!}}:null;},
+  };
+  const draws:{kind:string;text?:string;font?:string;options:Record<string,unknown>}[]=[];
+  let rejectEmoji=false,seen=0;
+  const handle=(kind:string,text?:string,font?:string)=>({
+    kind,text,font,
+    transform(){return this;},
+    draw(overlay:{kind:string;text?:string;font?:string},options:Record<string,unknown>){draws.push({kind:overlay.kind,text:overlay.text,font:overlay.font,options});return this;},
+    async output(){
+      const fresh=draws.slice(seen);seen=draws.length;
+      if(rejectEmoji && fresh.some(d=>d.font?.includes("notoemoji")))throw Error("emoji face unavailable");
+      return {response:()=>new Response(png)};
+    },
+  });
+  const images={input:()=>handle("image"),text:(content:string,options:{font:{url:string}})=>handle("text",content,options.font.url)};
+  const env={FILES:files,IMAGES:images} as unknown as Env;
+  const url=new URL("https://artifact.arhen.dev/public/6f1b1e3a-1111-4222-8333-444455556666");
+  const image={key:url.pathname.slice(1),size:png.byteLength,customMetadata:{name:"quarterly-chart.png"}} as unknown as R2Object;
+  stored.set(image.key,png);
+  const first=await shareCard(env,image,url,"quarterly-chart.png");
+  assert.deepEqual([...first!],[...png]);
+  assert.ok(draws.some(d=>d.text==="Artifact"),"brand wordmark");
+  assert.ok(draws.some(d=>d.text==="quarterly chart"),"title line");
+  assert.ok(draws.some(d=>d.kind==="image" && d.options.right===64),"cover image on the right");
+  assert.ok(stored.has("cards/"+image.key+".png"),"render cached");
+  const before=draws.length;
+  const again=await shareCard(env,image,url,"quarterly-chart.png");
+  assert.deepEqual([...again!],[...png]);
+  assert.equal(draws.length,before,"cached render is reused");
+  const text={key:"public/7f1b1e3a-1111-4222-8333-444455556666",size:3,customMetadata:{name:"notes.txt"}} as unknown as R2Object;
+  stored.set(text.key,new Uint8Array([1,2,3]));
+  draws.length=0;
+  await shareCard(env,text,new URL("https://artifact.arhen.dev/"+text.key),"notes.txt");
+  assert.ok(draws.some(d=>d.text==="notes"));
+  assert.ok(!draws.some(d=>d.kind==="image" && d.options.right===64),"no cover image without one in the artifact");
+  const mixed={key:"public/9f1b1e3a-1111-4222-8333-444455556666",size:3,customMetadata:{name:"报告 🚀 notes.txt"}} as unknown as R2Object;
+  stored.set(mixed.key,new Uint8Array([1,2,3]));
+  draws.length=0;seen=0;rejectEmoji=true;
+  const mixedCard=await shareCard(env,mixed,new URL("https://artifact.arhen.dev/"+mixed.key),"报告 🚀 notes.txt");
+  assert.deepEqual([...mixedCard!],[...png]);
+  assert.ok(draws.some(d=>d.text==="报告" && d.font!.includes("noto-cjk")),"CJK run uses the fallback face");
+  assert.ok(draws.some(d=>d.text==="🚀" && d.font!.includes("noto-cjk")),"emoji falls back to the CJK face when its own face fails");
+  assert.ok(draws.some(d=>d.text?.trim()==="notes" && d.font!.endsWith(fontPath)),"Latin run keeps the brand face");
+  const plain={FILES:files} as unknown as Env;
+  const fresh={key:"public/8f1b1e3a-1111-4222-8333-444455556666",size:3,customMetadata:{name:"plain.txt"}} as unknown as R2Object;
+  stored.set(fresh.key,new Uint8Array([1,2,3]));
+  assert.equal(await shareCard(plain,fresh,new URL("https://artifact.arhen.dev/"+fresh.key),"plain.txt"),null,"no Images binding, no render");
 });
